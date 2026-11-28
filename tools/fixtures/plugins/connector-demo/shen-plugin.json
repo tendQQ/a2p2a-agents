@@ -1,0 +1,17 @@
+{
+  "id": "connector-demo",
+  "name": "示例通道（内存回声）",
+  "version": "1.0.0",
+  "apiVersion": "1",
+  "runtime": "node",
+  "kinds": ["channel"],
+  "scope": "both",
+  "defaultEnabled": false,
+  "platforms": ["win32", "linux", "darwin"],
+  "description": "演示用通道：没有任何外部服务，纯内存回声。证明加一个新 IM 只要写一个 channel 插件，核心一行都不用改",
+  "config": {
+    "prefix": { "type": "string", "default": "回声" },
+    "autoReply": { "type": "boolean", "default": true },
+    "failNextSend": { "type": "boolean", "default": false }
+  }
+}

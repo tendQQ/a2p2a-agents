@@ -1,0 +1,16 @@
+{
+  "id": "demo-process",
+  "name": "示例插件（外接进程 / Node）",
+  "version": "1.0.0",
+  "apiVersion": "1",
+  "runtime": "process",
+  "kinds": ["tools", "commands"],
+  "scope": "both",
+  "defaultEnabled": true,
+  "description": "演示外接进程插件：宿主 spawn 它，用一行一个 JSON 通信",
+  "command": "node",
+  "args": ["plugin.mjs"],
+  "config": {
+    "prefix": { "type": "string", "default": "[demo]" }
+  }
+}

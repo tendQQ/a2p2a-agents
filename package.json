@@ -1,0 +1,56 @@
+{
+  "name": "a2p2a-agents",
+  "version": "0.1.0",
+  "description": "a2p2a-agents：插件化本地智能体（终端前端 + 每工作区一个后端）",
+  "type": "module",
+  "license": "SEE LICENSE IN LICENSE",
+  "private": true,
+  "bin": {
+    "a2p2a": "bin/shen.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "plugins/connector-wechat/",
+    "plugins/desktop-win/",
+    "plugins/driver-echo/",
+    "plugins/ui-web/",
+    "plugins/web-search/",
+    "a2p2a.cmd",
+    "README.md",
+    "NOTICE.md",
+    "PUBLISH.md",
+    "THIRD-PARTY-LICENSES.md",
+    "docs/ARCHITECTURE.md",
+    "docs/CONFIG.md",
+    "docs/API.md",
+    "docs/DRIVER.md",
+    "docs/WHY.md",
+    "docs/MIGRATION.md",
+    "docs/PLUGIN.md",
+    "docs/PLUGIN-INVENTORY.md",
+    "docs/USAGE.md",
+    "docs/WORKSPACE-LIBRARY.md",
+    "docs/persona/README.md"
+  ],
+  "dependencies": {},
+  "scripts": {
+    "test:driver": "node ./tools/driver-test.mjs",
+    "start": "node ./bin/shen.mjs",
+    "test": "node ./tools/tool-schema-test.mjs && node ./tools/delete-cancel-test.mjs && node ./tools/preset-notify-test.mjs && node ./tools/orchestration-test.mjs && node ./tools/preset-seed-test.mjs && node ./tools/notify-mode-test.mjs && node ./tools/compact-test.mjs && node ./tools/settings-test.mjs && node ./tools/settings-wechat-test.mjs && node ./tools/settings-plugins-test.mjs && node ./tools/cli-smoke-test.mjs && node ./tools/slash-new-test.mjs && node ./tools/slash-wechat-test.mjs && node ./tools/wechat-command-test.mjs && node ./tools/config-bom-test.mjs && node ./tools/atomic-retry-test.mjs && node ./tools/first-run-test.mjs && node ./tools/onboarding-test.mjs && node ./tools/modal-regex-test.mjs && node ./tools/tool-hints-test.mjs && node ./tools/credential-flow-test.mjs && node ./tools/interactive-model-test.mjs && node ./tools/wechat-media-test.mjs && node ./tools/outbox-media-test.mjs && node ./tools/think-test.mjs && node ./tools/wechat-qr-test.mjs && node ./tools/wechat-open-url-test.mjs && node ./tools/wechat-qr-longpoll-test.mjs && node ./tools/wechat-login-poll-test.mjs && node ./tools/wechat-login-guard-test.mjs && node ./tools/wechat-login-expired-test.mjs && node ./tools/wechat-send-latency-test.mjs && node ./tools/wechat-boot-autostart-test.mjs && node ./tools/wechat-backend-relay-test.mjs && node ./tools/kernel-smoke.mjs && node ./tools/kernel-turn.mjs && node ./tools/runtime-e2e.mjs && node ./tools/runtime-image-test.mjs && node ./tools/guard-test.mjs && node ./tools/learning-test.mjs && node ./tools/models-test.mjs && node ./tools/model-cli-test.mjs && node ./tools/slash-model-test.mjs && node ./tools/workspace-models-test.mjs && node ./tools/cli-e2e.mjs && node ./tools/resume-test.mjs && node ./tools/resume-error-test.mjs && node ./tools/backend-e2e.mjs && node ./tools/mcp-test.mjs && node ./tools/wechat-test.mjs && node ./tools/wechat-inbound-image-test.mjs && node ./tools/wechat-port-test.mjs && node ./tools/cli-backend-e2e.mjs && node ./tools/exit-test.mjs && node ./tools/web-test.mjs && node ./tools/browser-test.mjs && node ./tools/windows-mcp-test.mjs && node ./tools/audit-dupes.mjs && node ./tools/wechat-notify-test.mjs && node ./tools/wechat-outbox-test.mjs && node ./tools/wechat-outbox-idem-test.mjs && node ./tools/wechat-interrupt-dupe-test.mjs && node ./tools/task-digest-test.mjs && node ./tools/cancel-kill-test.mjs && node ./tools/cancel-e2e-test.mjs && node ./tools/task-fields-test.mjs && node ./tools/brain-tools-test.mjs && node ./tools/paging-lock-test.mjs && node ./tools/cancel-race-test.mjs && node ./tools/task-ask-test.mjs && node ./tools/stop-command-test.mjs && node ./tools/release-manifest-test.mjs && node ./tools/wipe-test.mjs && node ./tools/web-follow-test.mjs && node ./tools/knowledge-wal-test.mjs && node ./tools/credential-migrate-test.mjs && node ./tools/storage-warn-test.mjs && node ./tools/exit-guard-test.mjs && node --test ./tools/cron-dom-test.mjs && node ./tools/triggers-test.mjs && node ./tools/trigger-command-test.mjs && node ./tools/effects-test.mjs && node ./tools/persona-revision-test.mjs && node ./tools/wechat-outbox-skip-test.mjs && node ./tools/human-jump-queue-test.mjs && node ./tools/channel-kit-test.mjs && node ./tools/wechat-failure-grading-test.mjs && node ./tools/narrow-entries-test.mjs && node ./tools/send-tool-test.mjs && node ./tools/r33-terminal-state-test.mjs && node ./tools/r62-nine-bugs-test.mjs && node ./tools/r63-effort-route-test.mjs",
+    "demo": "node ./tools/cli-debug.mjs",
+    "test:plugins": "node ./tools/encoding-test.mjs && node ./tools/plugin-host-test.mjs && npm run test:web-search && node ./tools/mcp-slim-test.mjs && node ./tools/mcp-slim-scope-test.mjs && node ./tools/prompt-budget-test.mjs && node ./tools/description-lint.mjs && node ./tools/builtin-skills-test.mjs && node ./tools/persona-test.mjs && node ./tools/cli-config-mcp-test.mjs && node ./tools/check-i18n.mjs && node ./tools/release-manifest-test.mjs",
+    "test:wechat-channel": "node ./tools/wechat-channel-e2e.mjs",
+    "test:accept": "node ./tools/verify-request-shape.mjs && node ./tools/verify-channel-inbound.mjs",
+    "test:all": "npm test && npm run test:plugins",
+    "test:web-search": "node ./tools/web-search-plugin-test.mjs && node ./tools/web-search-startup-test.mjs",
+    "test:startup-mode": "node ./tools/startup-mode-test.mjs",
+    "test:ui-web": "node ./tools/ui-web-api-test.mjs",
+    "inventory": "node ./tools/inventory.mjs",
+    "bundle": "node --expose-internals --experimental-import-meta-resolve ./tools/bundle.mjs",
+    "bundle:smoke": "node ./tools/bundle-smoke.mjs"
+  }
+}

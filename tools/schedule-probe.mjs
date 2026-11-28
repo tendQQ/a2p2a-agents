@@ -1,0 +1,34 @@
+import {createRequire} from 'node:module';
+import {pathToFileURL} from 'node:url';
+import {mkdtempSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+const req=createRequire(process.env.SHEN_DSH_ANCHOR||import.meta.url);
+const load=async n=>import(pathToFileURL(req.resolve('@deepseek-ai/'+n)).href);
+const home=mkdtempSync(join(tmpdir(),'shen-sched2-'));
+const {Context}=await load('cordis');
+const ctx=new Context();
+const fibers=[];
+const mount=async(name,config)=>{const m=await load(name);fibers.push(ctx.plugin(m.default||m,config));return name;};
+await mount('cordis-plugin-timer');
+await mount('dsh-llm');
+await mount('dsh-session');
+await mount('dsh-session-projection');
+await mount('dsh-system-prompt',{includeHarnessIdentity:false,includeRuntimeContext:false,personaPrefix:'你是深。'});
+await mount('dsh-tools');
+await mount('dsh-agent');
+await mount('dsh-agent-loop',{agents:[]});
+await mount('dsh-session-persistence-jsonl',{root:join(home,'sessions'),compression:'none'});
+await mount('dsh-storage');
+await mount('dsh-storage-json',{root:join(home,'storage')});
+await mount('dsh-storage-domain');
+await mount('dsh-api-session-controller');
+await new Promise(r=>setTimeout(r,300));
+const before=['agents','sessions','tools','storageDomain','sessionController','sessionPersistence'].map(k=>`${k}=${Boolean(ctx.get(k))}`);
+try{await mount('dsh-schedule');}catch(e){console.log('schedule 挂载失败：'+e.message);}
+await new Promise(r=>setTimeout(r,300));
+console.log('挂载前依赖：',before.join(' '));
+console.log('schedule 服务：',Boolean(ctx.get('schedule')));
+const tools=ctx.get('tools')?.schemas?.()??[];
+console.log('模型可见工具：',tools.map(t=>t.name).filter(n=>/schedule/.test(n)).join(',')||'(无)');
+for(const f of fibers.toReversed()){try{await f.dispose();}catch{}}

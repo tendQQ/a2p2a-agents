@@ -1,0 +1,18 @@
+{
+  "id": "connector-wechat",
+  "name": "WeChat Channel",
+  "version": "1.0.0",
+  "apiVersion": "1",
+  "runtime": "node",
+  "kinds": ["channel", "tools", "commands"],
+  "scope": "both",
+  "defaultEnabled": false,
+  "platforms": ["win32", "linux", "darwin"],
+  "description": "Connects WeChat through the iLink bot protocol. Disabled by default; the account owner must sign in by QR code.",
+  "config": {
+    "enabled": { "type": "boolean", "default": false },
+    "home": { "type": "string", "default": "" },
+    "baseURL": { "type": "string", "default": "" },
+    "insecure": { "type": "boolean", "default": false }
+  }
+}

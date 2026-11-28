@@ -1,0 +1,83 @@
+{
+  "id": "media-studio",
+  "name": "媒体工坊",
+  "version": "1.1.0",
+  "apiVersion": "1",
+  "runtime": "node",
+  "entry": "index.mjs",
+  "kinds": ["tools"],
+  "scope": "both",
+  "defaultEnabled": false,
+  "platforms": ["win32", "linux", "darwin"],
+  "description": "User-authored React frame rendering and text cards; image convert, thumbnail, grid, watermark; ffmpeg media inspection.",
+  "requires": {
+    "plugins": [],
+    "commands": []
+  },
+  "config": {
+    "fontFile": {
+      "type": "string",
+      "default": ""
+    },
+    "fontSize": {
+      "type": "integer",
+      "default": 72
+    },
+    "fps": {
+      "type": "integer",
+      "default": 30
+    },
+    "width": {
+      "type": "integer",
+      "default": 1920
+    },
+    "height": {
+      "type": "integer",
+      "default": 1080
+    },
+    "timeoutMs": {
+      "type": "integer",
+      "default": 180000
+    },
+    "ffmpegCrf": {
+      "type": "integer",
+      "default": 20
+    },
+    "browserExecutable": {
+      "type": "string",
+      "default": ""
+    },
+    "compositionRoot": {
+      "type": "string",
+      "default": ""
+    },
+    "crf": {
+      "type": "integer",
+      "default": 23
+    },
+    "x264Preset": {
+      "type": "string",
+      "default": "veryfast"
+    },
+    "concurrency": {
+      "type": "integer",
+      "default": 0
+    },
+    "maxCountSeconds": {
+      "type": "integer",
+      "default": 120
+    },
+    "fontFamily": {
+      "type": "string",
+      "default": "Microsoft YaHei"
+    },
+    "quality": {
+      "type": "integer",
+      "default": 82
+    },
+    "maxPixels": {
+      "type": "integer",
+      "default": 40000000
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "id": "demo-python",
+  "name": "示例插件（外接进程 / Python）",
+  "version": "1.0.0",
+  "apiVersion": "1",
+  "runtime": "process",
+  "kinds": ["tools"],
+  "scope": "both",
+  "defaultEnabled": true,
+  "description": "演示别的语言的插件：Python 进程 + JSONL 协议",
+  "command": "python",
+  "args": ["plugin.py"],
+  "requires": { "commands": ["python"] }
+}

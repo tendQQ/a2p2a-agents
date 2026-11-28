@@ -1,0 +1,18 @@
+{
+  "id": "pdf-edit",
+  "name": "PDF 编辑（pdf-lib）",
+  "version": "1.0.0",
+  "apiVersion": "1",
+  "runtime": "node",
+  "kinds": ["tools"],
+  "scope": "both",
+  "defaultEnabled": false,
+  "platforms": ["win32", "linux", "darwin"],
+  "description": "合并 / 拆页 / 旋转 / 文字水印 / 填表单；中文水印靠嵌入 TTF（标准字体是 WinAnsi，编不了汉字）",
+  "requires": { "plugins": [], "commands": [] },
+  "config": {
+    "fontFile": { "type": "string", "default": "" },
+    "fontSize": { "type": "integer", "default": 42 },
+    "opacity": { "type": "number", "default": 0.25 }
+  }
+}

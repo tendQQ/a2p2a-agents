@@ -1,0 +1,17 @@
+{
+  "id": "ui-web",
+  "name": "Web API Shell",
+  "version": "1.1.0",
+  "apiVersion": "1",
+  "runtime": "node",
+  "kinds": ["ui"],
+  "scope": "both",
+  "defaultEnabled": false,
+  "platforms": ["win32", "linux", "darwin"],
+  "description": "Local token-protected API for custom frontends.",
+  "config": {
+    "port": { "type": "number", "default": 7788 },
+    "host": { "type": "string", "default": "127.0.0.1" },
+    "token": { "type": "string", "default": "" }
+  }
+}

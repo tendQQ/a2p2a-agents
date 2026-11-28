@@ -1,0 +1,15 @@
+{
+  "id": "browser-cdp",
+  "name": "Browser CDP gaps",
+  "version": "1.0.0",
+  "apiVersion": "1",
+  "runtime": "node",
+  "kinds": ["tools"],
+  "scope": "frontend",
+  "defaultEnabled": true,
+  "description": "Disk upload, scoped downloads and shutdown for our CDP browser.",
+  "config": {
+    "port": {"type": "number", "default": 9222},
+    "userDataDir": {"type": "string", "default": ""}
+  }
+}

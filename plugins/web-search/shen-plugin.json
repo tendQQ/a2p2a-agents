@@ -1,0 +1,12 @@
+{
+  "id": "web-search",
+  "name": "Web Search",
+  "version": "1.0.0",
+  "apiVersion": "1",
+  "runtime": "node",
+  "entry": "index.mjs",
+  "kinds": ["tools"],
+  "scope": "both",
+  "defaultEnabled": false,
+  "description": "Web search with DeepSeek and Bing fallback; batch search for backend agents."
+}

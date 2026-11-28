@@ -1,0 +1,14 @@
+{
+  "id": "hello",
+  "name": "示例插件（进程内）",
+  "version": "1.0.0",
+  "apiVersion": "1",
+  "runtime": "node",
+  "kinds": ["tools", "commands"],
+  "scope": "both",
+  "defaultEnabled": true,
+  "description": "演示进程内插件：注册工具、命令、提示词段（语言包已从产品删除）",
+  "config": {
+    "greeting": { "type": "string", "default": "你好" }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "id": "vision-gemini",
+  "name": "Gemini Native Video and Audio Analysis",
+  "version": "1.0.0",
+  "apiVersion": "1",
+  "runtime": "node",
+  "kinds": ["tools"],
+  "scope": "both",
+  "defaultEnabled": false,
+  "platforms": ["win32", "linux", "darwin"],
+  "description": "Analyze local video with audio, audio files, or specified video segments using Gemini's native multimodal API.",
+  "requires": {"plugins": [], "commands": []}
+}

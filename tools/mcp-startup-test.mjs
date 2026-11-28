@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import {spawnSync} from 'node:child_process';
+const root=path.resolve(import.meta.dirname,'..');
+const fixture=path.join(root,'tools','fake-mcp-server.mjs');
+const home=fs.mkdtempSync(path.join(os.tmpdir(),'mcp-startup-'));
+fs.writeFileSync(path.join(home,'mcp.json'),JSON.stringify([{serverName:'fake',transport:'stdio',command:process.execPath,args:[fixture]}]));
+const mcpTest=spawnSync(process.execPath,[path.join(import.meta.dirname,'mcp-test.mjs')],{cwd:home,encoding:'utf8',timeout:60000,env:{...process.env,SHEN_HOME:home,SHEN_API_KEY:'mock'},windowsHide:true});
+assert.equal(mcpTest.status,0,mcpTest.stderr||mcpTest.stdout);
+assert.match(mcpTest.stdout,/shen mcp test: OK/);
+console.log(mcpTest.stdout.trim());

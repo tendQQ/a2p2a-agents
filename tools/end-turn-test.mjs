@@ -1,0 +1,53 @@
+import assert from 'node:assert/strict';
+import {mkdtempSync,readFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+const home=mkdtempSync(join(tmpdir(),'shen-r21-delivery-'));
+process.env.SHEN_HOME=home;
+console.log('SHEN_HOME='+home+'\nDB='+join(home,'brain/knowledge.db'));
+const {deliveryCount,needsConclusion,noteDelivered,deliveredSince,deliveredViaTool,clearDelivered,endTurnTools,sendMessageTools}=await import('../src/send-tool.mjs');
+clearDelivered();const start=Date.now();
+noteDelivered('probe','fallback body',start,{source:'narration'});
+assert.equal(deliveredSince(start,{source:'tool'}),0);
+assert.equal(deliveredSince(start,{source:'narration'}),1);
+assert.equal(deliveredSince(start),1,'defect 1: fallback delivered must count');
+assert.equal(needsConclusion({isUserAsk:true,deliveredCount:deliveredSince(start)}),'ok');
+assert.equal(deliveredViaTool('probe','fallback body'),false,'narration must not masquerade as tool');
+console.log('PASS defect 1: tool=0 + fallback=1 => delivered, no nudge');
+for(const isUserAsk of [false,true])for(const tool of [0,1])for(const narration of [0,1])for(const attempts of [0,1,2]){
+ const action=needsConclusion({isUserAsk,deliveredCount:tool,narrationCount:narration,attempts});
+ assert.equal(action==='alarm',isUserAsk&&tool===0&&narration===0&&attempts===2,JSON.stringify({isUserAsk,tool,narration,attempts,action}));
+}
+assert.equal(deliveryCount({tool:2,narration:3}),5);
+console.log('PASS alarm truth table: 24 combinations, only user + zero tool + zero fallback + two nudges alarms');
+let sent=[],conclusions=0,registry=[];
+const [end]=endTurnTools({channels:()=>registry});const exec={concludeTurn(){conclusions++;}};
+await end.execute({},exec);assert.equal(sent.length,0);assert.equal(conclusions,1);
+registry=[{id:'telephone',send:async x=>{sent.push(x);return {ok:true,queued:false};}}];
+await end.execute({channel:'telephone',text:'done'},exec);assert.equal(sent.length,1);assert.equal(conclusions,2);
+await assert.rejects(()=>end.execute({channel:'typo',text:'done'},exec),/telephone/);assert.equal(conclusions,2);
+registry=[{id:'telephone',send:async()=>({ok:false,queued:false,error:'offline'})}];
+await assert.rejects(()=>end.execute({channel:'telephone',text:'done'},exec),/offline/);assert.equal(conclusions,2);
+registry=[{id:'telephone',send:async()=>({ok:false,queued:true})}];
+await assert.rejects(()=>end.execute({channel:'telephone',text:'done'},exec),/queued/);assert.equal(conclusions,2);
+assert.equal(sendMessageTools()[0].name,'send_message');
+console.log('PASS end_turn: silent/no channels, live registry telephone, unknown/failure/unsent do not conclude');
+const bin=readFileSync(new URL('../bin/shen.mjs',import.meta.url),'utf8');
+assert.equal((bin.match(/sendToChannel\(/g)||[]).length,5);
+assert.ok(bin.includes('async function channelTurnNarration(spec,sender,text,turnSeq,attachments=[]){'));
+console.log('PASS unchanged narration signature + sendToChannel count=5');
+
+let receipt='queued',receiptId;
+registry=[{id:'telephone',send:async({id})=>{receiptId=id;return {ok:true,queued:true,id};},
+ deliveryStatus:id=>id===receiptId?receipt:''}];
+const [send]=sendMessageTools({channels:()=>registry});
+const pending=await send.execute({channel:'telephone',text:'accepted'});
+assert.equal(pending.sent,false);
+assert.equal(pending.queued,true);
+setTimeout(()=>{receipt='sent';},40);
+assert.equal((await end.execute({channel:'telephone',text:'confirmed'},exec)).delivery.sent,true);
+assert.equal(conclusions,3);
+receipt='failed';
+await assert.rejects(()=>end.execute({channel:'telephone',text:'rejected'},exec),/not sent/);
+assert.equal(conclusions,3);
+console.log('PASS receipt contract: queued is not sent; end_turn waits for confirmed delivery');
