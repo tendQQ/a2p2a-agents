@@ -1,3 +1,4 @@
+import './host-peer-test-setup.mjs';
 /**
  * 微信**登录轮询**的回归测试（对着一个假 iLink 服务）。
  *

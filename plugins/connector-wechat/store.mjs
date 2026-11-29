@@ -1,8 +1,8 @@
-import {configDefaults} from '../../src/config.mjs';
+import {configDefaults} from 'a2p2a-agents/host';
 import {t} from './translate.mjs';
 import {existsSync,mkdirSync,readFileSync,writeFileSync,appendFileSync,unlinkSync,chmodSync} from 'node:fs';
 import {join} from 'node:path';
-import {readJson,atomicJson} from '../../src/storage.mjs';
+import {readJson,atomicJson} from 'a2p2a-agents/host';
 
 /**
  * 微信通道的落盘层（对应 deep/src/wechat/wx.py 里 DATA_DIR 那一堆文件）。

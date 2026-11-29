@@ -1,3 +1,4 @@
+import {legacyMcpNames} from '../mcp.mjs';
 /**
  * 插件宿主：发现 → 校验 → 装配 → 热重载 → 摘除。
  *
@@ -8,16 +9,17 @@
  *   · 状态分 disabled / unsupported / missing_runtime / not_configured / denied / broken / ready，
  *     缺什么就报什么，**不许假装成功**。
  */
-import {resolvePluginSettings,restrictSettings} from '../config.mjs';
+import {parsePluginSetting,resolvePluginSettings,restrictSettings} from '../config.mjs';
 import {t,registerPluginCatalog} from '../i18n.mjs';
 import {channelMessage,channelStatus,connectChannel} from '../channel.mjs';
 import {existsSync,mkdirSync,readdirSync,statSync} from 'node:fs';
-import {join} from 'node:path';
+import {basename,dirname,join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {loadManifestFrom,mergeConfig,SCOPES} from './manifest.mjs';
 import {loadState,setPluginState,pluginRow} from './store.mjs';
 import {ExternalPlugin} from './external.mjs';
 import {createFullApi} from './full.mjs';
+import {installHostPeer} from './host-peer.mjs';
 import {createDriverRegistry} from '../driver.mjs';
 
 export const BUDGET={
@@ -29,13 +31,14 @@ export const BUDGET={
 
 const TOOL_EXCLUDED=['name','description','parameters','required','scope','execute','handler','tags'];
 
-/** 找插件目录：官方内置 → 用户目录 → npm 包。同 id 先到先得。 */
+/** 找插件目录：用户目录 → 程序内置 → npm 包。同 id 用户目录优先。 */
 export function discoverPlugins({root,home}){
  const found=new Map();
  const tryDir=(dir,source)=>{
   const parsed=loadManifestFrom(dir,{builtin:source==='builtin'});
   if(!parsed.ok)return parsed;
   const id=parsed.manifest.id;
+  if(source==='builtin'&&found.get(id)?.source==='user')return {ok:true};
   if(found.has(id))return {ok:false,error:t('plugins.host.try-dir.duplicate-plugin-id-id', {id: `${id}`})};
   parsed.manifest.builtin=source==='builtin';
   found.set(id,{id,dir,source,manifest:parsed.manifest});
@@ -53,16 +56,19 @@ export function discoverPlugins({root,home}){
    if(result&&!result.ok)errors.push({dir:join(base,entry.name),error:result.error});
   }
  };
- scanRoot(join(root,'plugins'),'builtin');
  scanRoot(join(home,'plugins'),'user');
- // npm：node_modules/shen-plugin-* 与 node_modules/@scope/shen-plugin-*
- for(const base of [join(root,'node_modules'),join(home,'node_modules')]){
+ scanRoot(join(root,'plugins'),'builtin');
+ // npm: the legacy shen-plugin-* and the a2p2a-plugin-* families (optionally scoped).
+ const npmPlugin=name=>/^(?:shen|a2p2a)-plugin-/.test(name);
+ const parent=dirname(resolve(root));
+ const siblings=basename(parent)==='node_modules'?[parent]:[];
+ for(const base of new Set([join(root,'node_modules'),join(home,'node_modules'),...siblings])){
   if(!existsSync(base))continue;
   let entries=[];
   try{entries=readdirSync(base,{withFileTypes:true});}catch{continue;}
   for(const entry of entries){
    if(!entry.isDirectory())continue;
-   if(entry.name.startsWith('shen-plugin-')){
+   if(npmPlugin(entry.name)){
     const result=tryDir(join(base,entry.name),'npm');
     if(result&&!result.ok)errors.push({dir:join(base,entry.name),error:result.error});
     continue;
@@ -72,7 +78,7 @@ export function discoverPlugins({root,home}){
    let scoped=[];
    try{scoped=readdirSync(scopeBase,{withFileTypes:true});}catch{continue;}
    for(const inner of scoped){
-    if(!inner.isDirectory()||!inner.name.startsWith('shen-plugin-'))continue;
+    if(!inner.isDirectory()||!npmPlugin(inner.name))continue;
     const result=tryDir(join(scopeBase,inner.name),'npm');
     if(result&&!result.ok)errors.push({dir:join(scopeBase,inner.name),error:result.error});
    }
@@ -82,7 +88,7 @@ export function discoverPlugins({root,home}){
 }
 
 /** 把插件给的工具规范化成内核能用的 spec（含 output.render）。 */
-function normalizeTool(pluginId,decl){
+export function normalizeTool(pluginId,decl){
  const name=String(decl?.name||'');
  if(!BUDGET.toolName.test(name))throw new Error(t('plugins.host.normalize-tool.plugin-plugin-id-has-invalid', {pluginId: `${pluginId}`, arg2: `${JSON.stringify(decl?.name)}`}));
  const description=String(decl?.description||'').trim();
@@ -112,6 +118,17 @@ function normalizeTool(pluginId,decl){
   },
  };
 }
+export function validateCommand(decl){
+ const name=String(decl?.name||'').trim();
+ if(!/^[a-z][a-z0-9-]{1,30}$/.test(name))throw new Error(t('plugins.host.register-command.invalid-command-name-arg1', {arg1: `${JSON.stringify(decl?.name)}`}));
+ if(typeof decl.run!=='function')throw new Error(t('plugins.host.register-command.command-name-has-no', {name: `${name}`}));
+ return name;
+}
+export function validateChannel(decl){
+ const id=String(decl?.id||'').trim();
+ if(!id)throw new Error(t('plugins.host.register-channel.channel-missing-id'));
+ return id;
+}
 function stringifyResult(value){
  if(typeof value==='string')return value;
  try{return JSON.stringify(value);}catch{return String(value);}
@@ -120,7 +137,7 @@ function stringifyResult(value){
 export function createPluginHost({root,home,core=()=>({}),sideContext=()=>({}),log=()=>{},onEmit=()=>{},onIncoming=()=>{},
  // 丙档（用户口径 2026-11-13）：api.full 要的两个活口。**都只用于 api.full**，
  // 不进 coreSnapshot —— 窄的仍然窄（tools/narrow-entries-test.mjs ③a 照样绿）。
- knowledge=()=>null,config=null,allowPlugin=null,restrictPluginConfig=null,guest=false}={}){
+ knowledge=()=>null,config=null,listWorkspaces=null,allowPlugin=null,restrictPluginConfig=null,guest=false}={}){
  // coreFn 可变：宿主先建，kernel 后建，插件在调用时才能拿到 kernel（见 api.core 的 getter）。
  let coreFn=core;
  const state=loadState(home);
@@ -156,7 +173,21 @@ export function createPluginHost({root,home,core=()=>({}),sideContext=()=>({}),l
    //   MCP 服务器），而插件在 setup 之后才拿到 kernel。写成 core() 当场求值的话，
    //   插件永远看不到 kernel / models / submit 这些后到场的东西。
    core:null,
-   log:(level,message)=>log(level||'info',`[${pluginId}] ${message}`),
+   log:(level,message,fields)=>log(level||'info',`[${pluginId}] ${message}`,
+    {pluginId,...(fields===undefined?{}:{fields})}),
+   readPluginConfig:()=>pluginRow(home,pluginId)?.config||{},
+   writePluginConfig(patch){
+    if(!patch||typeof patch!=='object'||![Object.prototype,null].includes(Object.getPrototypeOf(patch)))
+     throw new TypeError('Plugin config patch must be an object');
+    const normalized=JSON.parse(JSON.stringify(patch));
+    for(const [key,value] of Object.entries(normalized))parsePluginSetting(pluginId,key,JSON.stringify(value),record.manifest.runtime);
+    const row=pluginRow(home,pluginId);
+    return setPluginState(home,pluginId,{enabled:row?.enabled??record.manifest.defaultEnabled,config:normalized}).config;
+   },
+   listWorkspaces(){
+    if(!listWorkspaces)throw new Error('Workspace listing is unavailable in this host');
+    return structuredClone(listWorkspaces());
+   },
 
    registerTool(decl){
     const spec=normalizeTool(pluginId,decl);
@@ -180,10 +211,8 @@ export function createPluginHost({root,home,core=()=>({}),sideContext=()=>({}),l
    },
 
    registerCommand(decl){
-    const name=String(decl?.name||'').trim();
-    if(!/^[a-z][a-z0-9-]{1,30}$/.test(name))throw new Error(t('plugins.host.register-command.invalid-command-name-arg1', {arg1: `${JSON.stringify(decl?.name)}`}));
+    const name=validateCommand(decl);
     if(commands.has(name))throw new Error(t('plugins.host.register-command.command-name-conflict-name', {name: `${name}`}));
-    if(typeof decl.run!=='function')throw new Error(t('plugins.host.register-command.command-name-has-no', {name: `${name}`}));
     commands.set(name,{spec:{name,description:String(decl.description||''),usage:String(decl.usage||''),run:decl.run},plugin:pluginId});
     owned.commands.push(name);
     return name;
@@ -216,8 +245,7 @@ export function createPluginHost({root,home,core=()=>({}),sideContext=()=>({}),l
    },
 
    registerChannel(decl){
-    const id=String(decl?.id||'').trim();
-    if(!id)throw new Error(t('plugins.host.register-channel.channel-missing-id'));
+    const id=validateChannel(decl);
     if(channels.has(id))throw new Error(t('plugins.host.register-channel.channel-id-conflict-id', {id: `${id}`}));
     channels.set(id,{id,source:decl,plugin:pluginId});
     owned.channels.push(id);
@@ -240,6 +268,7 @@ export function createPluginHost({root,home,core=()=>({}),sideContext=()=>({}),l
     if(transport!=='stdio'&&!String(decl?.url||'').trim())throw new Error(t('plugins.host.register-mcp-server.mcp-server-server-name-uses', {serverName: `${serverName}`, transport: `${transport}`}));
     // 把内核真正需要的字段**原样**带过去（cwd / 超时 / 启动失败策略），不许中途丢掉。
     const spec={serverName,transport};
+    Object.defineProperty(spec,legacyMcpNames,{value:true});
     if(decl.command)spec.command=decl.command;
     if(Array.isArray(decl.args))spec.args=decl.args;
     if(decl.env)spec.env=decl.env;
@@ -364,6 +393,7 @@ export function createPluginHost({root,home,core=()=>({}),sideContext=()=>({}),l
   if(!existsSync(entry))throw new Error(t('plugins.host.setup-record.entry-file-found-arg1', {arg1: `${manifest.entry}`}));
   const stamp=statSync(entry).mtimeMs;
   const url=`${pathToFileURL(entry).href}?t=${stamp}`;
+  installHostPeer();
   const copy=join(record.dir,'copy.mjs');
   if(existsSync(copy)){
    const {default:catalog}=await import(`${pathToFileURL(copy).href}?t=${statSync(copy).mtimeMs}`);
@@ -481,7 +511,7 @@ export function createPluginHost({root,home,core=()=>({}),sideContext=()=>({}),l
  }
 
  /** 只给某一侧的插件工具（scope 过滤 + 执行上下文注入 + 工厂产出）。 */
- function toolsFor(scope,extra={}){
+ function toolsFor(scope,extra={},executionCapabilities={}){
   const context={...sideContext(scope),...extra,side:scope==='both'?'frontend':scope};
   const out=[];
   for(const [,row] of tools){
@@ -492,6 +522,7 @@ export function createPluginHost({root,home,core=()=>({}),sideContext=()=>({}),l
     ...context,
     config:plugins.get(row.plugin)?.config||{},
     ...exec,
+    ...executionCapabilities,
     side:context.side,
    })});
   }
@@ -517,7 +548,7 @@ export function createPluginHost({root,home,core=()=>({}),sideContext=()=>({}),l
     const rowScope=spec.scope||'both';
     if(scope&&scope!=='both'&&rowScope!=='both'&&rowScope!==scope)continue;
     const {scope:_ignored,execute,...rest}=spec;
-    out.push({...rest,execute:(args,exec)=>execute(args,{...context,config:plugins.get(pluginId)?.config||{},...exec,side:context.side})});
+    out.push({...rest,execute:(args,exec)=>execute(args,{...context,config:plugins.get(pluginId)?.config||{},...exec,...executionCapabilities,side:context.side})});
    }
   }
   return out;

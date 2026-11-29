@@ -1,0 +1,15 @@
+{
+  "id": "free-model",
+  "name": "Kilo Auto Free",
+  "version": "1.0.0",
+  "apiVersion": "1",
+  "entry": "index.mjs",
+  "license": "MIT",
+  "runtime": "node",
+  "kinds": ["tools"],
+  "scope": "both",
+  "defaultEnabled": false,
+  "platforms": ["win32", "linux", "darwin"],
+  "description": "Anonymous text chat through the Kilo public gateway (kilo-auto/free).",
+  "requires": {"plugins": [], "commands": []}
+}

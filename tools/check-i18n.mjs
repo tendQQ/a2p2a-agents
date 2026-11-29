@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {catalogs, resolveLanguage, translate} from '../src/i18n.mjs';
+import {catalogs, resolveLanguage, setLanguage, t, translate} from '../src/i18n.mjs';
 
 const zh = new Set();
 const en = new Set();
@@ -50,3 +50,12 @@ assert.equal(steerZh,'补充指令最多 4,000 字');
 assert.equal(steerEn,'Additional instructions may contain at most 4,000 characters.');
 console.log(JSON.stringify({key:steerKey,zh:steerZh,en:steerEn}));
 console.log('PASS: key/placeholder parity, override/locale/default precedence, interpolation');
+
+assert.equal(resolveLanguage({SHEN_LANG:'en'},'zh-CN','win32','zh'),'en');
+assert.equal(resolveLanguage({},'en','win32','zh'),'zh-CN');
+for(const value of ['en','zh-CN','en']){
+ assert.equal(setLanguage(value),value);
+ assert.equal(translate('cli.help.help'),translate(value,'cli.help.help'));
+ assert.equal(t('cli.help.help'),translate(value,'cli.help.help'));
+}
+assert.throws(()=>setLanguage('zhuang'),/Unsupported language/);

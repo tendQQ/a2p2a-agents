@@ -3,6 +3,7 @@
   "name": "Web Search",
   "version": "1.0.0",
   "apiVersion": "1",
+  "license": "BSD-3-Clause",
   "runtime": "node",
   "entry": "index.mjs",
   "kinds": ["tools"],

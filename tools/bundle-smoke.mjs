@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { homedir, tmpdir } from 'node:os';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { bundledPlugins } from './release-manifest-test.mjs';
+import { bundledPlugins, externalPlugins } from './release-manifest-test.mjs';
 
 const [tarball,graphFile,evidenceDir,mode] = process.argv.slice(2);
 const staged=mode==='--stage-sdk';
@@ -27,23 +27,38 @@ if(!staged){
 }
 for(const p of [home,data,workspace,backend]) mkdirSync(p,{recursive:true});
 for(const key of Object.keys(process.env)) if(!/^(?:PATH|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|PROGRAMFILES(?:\(X86\))?|PROCESSOR_ARCHITECTURE|OS|SYSTEMDRIVE)$/i.test(key))delete process.env[key];
-Object.assign(process.env,{HOME:home,USERPROFILE:home,APPDATA:join(home,'AppData/Roaming'),LOCALAPPDATA:join(home,'AppData/Local'),TMP:dir,TEMP:dir,SHEN_API_KEY:'mock',SHEN_NO_BROWSER:'1',NO_COLOR:'1',NODE_DISABLE_COMPILE_CACHE:'1'});
+Object.assign(process.env,{HOME:home,USERPROFILE:home,APPDATA:join(home,'AppData/Roaming'),LOCALAPPDATA:join(home,'AppData/Local'),TMP:dir,TEMP:dir,SHEN_API_KEY:'mock',A2P2A_PLUGIN_INDEX_OFFLINE:'1',SHEN_LANG:'en',SHEN_NO_BROWSER:'1',NO_COLOR:'1',NODE_DISABLE_COMPILE_CACHE:'1'});
 assert.equal(homedir(),home);
 assert.ok(!process.env.SHEN_DSH_ANCHOR);
 function* entries(base){for (const e of readdirSync(base,{withFileTypes:true})){const p=join(base,e.name);assert.ok(!e.isSymbolicLink(),p);if(e.isDirectory())yield*entries(p);else yield p;}}
 const paths=[...entries(root)].map(p=>relative(root,p).split(sep).join('/'));
-const packageFiles=paths.filter(p=>/(?:^|\/)node_modules\/(?:@[^/]+\/)?[^/]+\/package\.json$/.test(p));
-const deepseek=packageFiles.filter(p=>/\/node_modules\/@deepseek-ai\//.test('/'+p));
-const stray=paths.filter(p=>p.split('/').includes('@deepseek-ai')&&!p.startsWith('vendor/kernel/node_modules/'));
+const packageFiles=paths.filter(p=>/(?:^|\/)node_modules\/(?:@[^/]+\/)?[^/]+\/package\.json$/.test(p)||/^src\/kernel\/[^/]+\/package\.json$/.test(p));
+const deepseek=packageFiles.filter(p=>p.startsWith('src/kernel/'));
+const stray=paths.filter(p=>p.split('/').includes('@deepseek-ai')); 
 assert.deepEqual(stray,[]);
 assert.ok(deepseek.length>12);
+for(const p of deepseek)assert.ok(existsSync(join(root,p,'..','LICENSE')),p);
 assert.ok(!existsSync(join(root,'vendor/desktop-touch-mcp')));
 for(let current=dir;;){assert.ok(!existsSync(join(current,'node_modules','@deepseek-ai')),current);const next=resolve(current,'..');if(next===current)break;current=next;}
 const pkg=JSON.parse(readFileSync(join(root,'package.json'),'utf8'));
 for(const name of ['dependencies','optionalDependencies','bundledDependencies','peerDependencies'])assert.deepEqual(Object.keys(pkg[name]??{}),[],name);
 assert.ok(!existsSync(join(root,'node_modules')));
-assert.deepEqual(readdirSync(join(root,'plugins')).sort(),bundledPlugins);
-for(const file of packageFiles)assert.ok(file.startsWith('vendor/kernel/node_modules/'),file);
+const licenses=readFileSync(join(root,'THIRD-PARTY-LICENSES.md'),'utf8');
+assert.match(licenses,/^## LGPL-3\.0-or-later components/m);
+assert.match(licenses,/^## .*Provenance/m);
+assert.match(licenses,/src\/mcp-bridge\/LICENSE/);
+assert.ok(licenses.split(/\r?\n/).some(line=>line.includes('`src/kernel/dsh-agent-loop`')&&line.includes('[LICENSES/MIT.txt](LICENSES/MIT.txt)')),'reviewed disclosure links agent-loop MIT text');
+assert.deepEqual(readFileSync(join(root,'src/kernel/dsh-agent-loop/LICENSE')),readFileSync(join(root,'LICENSES/MIT.txt')));
+assert.ok(existsSync(join(root,'src/mcp-bridge/LICENSE')));
+console.log('Legal blocks: LGPL and provenance; original LICENSE for each of '+deepseek.length+' inlined packages.');
+assert.deepEqual(readdirSync(join(root,'plugins')).sort(),['index.json',...bundledPlugins].sort());
+const index=JSON.parse(readFileSync(join(root,'plugins','index.json'),'utf8')).plugins;
+for(const [bundled,ids] of [[true,bundledPlugins],[false,externalPlugins]]){
+ assert.deepEqual(index.filter(row=>row.bundled===bundled).map(row=>row.id).sort(),ids);
+}
+assert.equal(pkg.engines.node,'>=22.5');
+assert(!Object.hasOwn(pkg,'os')&&!Object.hasOwn(pkg,'cpu'));
+for(const file of packageFiles)assert.ok(file.startsWith('src/kernel/')||file.startsWith('vendor/kernel/node_modules/'),file);
 if(graphFile){
  const graph=JSON.parse(readFileSync(graphFile,'utf8'));
  assert.deepEqual(packageFiles.sort(),graph.packages.map(p=>p.path+'/package.json').sort());
@@ -94,6 +109,11 @@ function show(name,cmd,result){
  console.log(output);log(name+'.raw.log',output);assert.equal(result.code,0,output);assert.doesNotMatch(result.err,/Cannot find (?:package|module)|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND/i);
 }
 const cli=join(root,'bin/shen.mjs');
+const market=await run(cli,['plugins','available']);
+show('market',`node "${cli}" plugins available (offline)`,market);
+const marketIds=[...market.out.matchAll(/^  ([a-z0-9-]+) —/gm)].map(match=>match[1]).sort();
+assert.deepEqual(marketIds,[...bundledPlugins,...externalPlugins].sort());
+
 const scripts=join(root,'vendor/kernel');
 // ESM and CJS public entrypoints resolve from the kernel cwd, without writing to the stage.
 const probe=`import assert from 'node:assert/strict';
@@ -115,9 +135,22 @@ console.log('sharp native win32/x64 PNG: '+png.length+' bytes');
 `;
 show('sdk-imports',`(cwd: ${scripts}) node --input-type=module --eval <SDK/native import checks>`,await run('--input-type=module',['--eval',probe],'',scripts));
 if(!staged){
+ const dualProbe=`import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { loadDsh } from '../../src/dsh-loader.mjs';
+const req=createRequire(import.meta.url);
+const cjs=req('../../src/kernel/schemastery/lib/index.cjs');
+const esm=await import('../../src/kernel/schemastery/lib/index.mjs');
+assert.equal(typeof cjs.string(),'function');
+assert.equal(typeof esm.default.string(),'function');
+for(const name of ['dsh-scope','dsh-timeout','schemastery'])assert.ok(await loadDsh(name));
+console.log('Inlined schemastery CJS and ESM resolve and run; all 3 compatibility entries load.');
+`;
+ show('inline-exports',`(cwd: ${scripts}) node --input-type=module --eval <inline CJS/ESM and compatibility checks>`,await run('--input-type=module',['--eval',dualProbe],'',scripts));
  for(const arg of ['--help','--version']){
   const result=await run(cli,[arg]);show(arg.slice(2),`node "${cli}" ${arg}`,result);
-  assert.match(result.out,arg==='--help'?/a2p2a/i:/0\.1\.0/);
+  if(arg==='--help')assert.match(result.out,/a2p2a/i);
+  else assert.match(result.out,new RegExp(`^a2p2a ${RegExp.escape(pkg.version)}(?:\\s|$)`,'m'));
  }
  const inventory=join(root,'plugin-inventory-smoke.mjs');
  writeFileSync(inventory,`import assert from 'node:assert/strict';
@@ -138,15 +171,15 @@ await host.start();
 try{
  for(const id of ids){
   const {dir,source,manifest}=plugins.get(id);
-  const expected=id==='connector-wechat';
-  assert.equal(source,'builtin');assert.equal(manifest.defaultEnabled,expected,id);
+  const enabled=id==='ui-web';
+  assert.equal(source,'builtin');assert.equal(manifest.defaultEnabled,enabled,id);
   const state=host.state(id);
-  if(expected)assert.ok(['not_configured','ready'].includes(state),state);else assert.equal(state,'disabled',id);
+  assert.equal(state,enabled?'ready':'disabled',id);
   if(manifest.runtime==='node'){
    const mod=await import(pathToFileURL(join(dir,manifest.entry)).href);
    assert.ok(mod.default||mod,id);
   }else{assert.equal(manifest.runtime,'process',id);assert.ok(existsSync(join(dir,manifest.entry)),id);}
-  console.log(id+' '+source+' defaultEnabled='+expected+' state='+state+' entry=OK');
+  console.log(id+' '+source+' defaultEnabled='+enabled+' state='+state+' entry=OK');
  }
 }finally{await host.stopAll();}
 `);
@@ -166,13 +199,18 @@ import { createKernel } from './src/runtime.mjs';
 import { HOME } from './src/config.mjs';
 const mcpServers=[{serverName:'fixture',transport:'stdio',command:process.execPath,args:[${JSON.stringify(fixture)}]}];
 const k=await createKernel({home:HOME,mcpServers,baseURL:'http://127.0.0.1:1/v1',model:'deepseek-mock'});
-try{const name='mcp__fixture__ping';
+try{const name='fixture_ping';
  assert.ok(k.ctx.tools.get(name),name);
- assert.equal(k.mcpSlim().tools,1);
  console.log('Core MCP stdio registered '+name+' without a bundled MCP plugin');
 }finally{await k.close();}
 `);
  show('mcp',`node "${mcpProbe}"`,await run(mcpProbe,[]));
+ const listed=await run(cli,['plugin','list']);
+ show('plugin-list','a2p2a plugin list',listed);
+ const listedIds=[...listed.out.matchAll(/^  ([a-z][a-z0-9-]*) — /gm)].map(match=>match[1]).sort();
+ assert.match(listed.out,/\[bundled\]/);
+ assert.deepEqual(listedIds,bundledPlugins);
+
 }
 
 const requests=[];
@@ -224,7 +262,11 @@ await new Promise(ok=>server.listen(0,'127.0.0.1',ok));
 try{
  const port=server.address().port;process.env.A2P2A_SMOKE_PORT=String(port);
  const baseURL=`http://127.0.0.1:${port}/v1`;
- json(join(data,'config.json'),{baseURL,model:'deepseek-mock',language:'en',outputViaTool:false,modelRetry:{maxRetries:0}});
+ const uiPortProbe=createServer();
+ await new Promise((ok,fail)=>{uiPortProbe.once('error',fail);uiPortProbe.listen(0,'127.0.0.1',ok);});
+ const uiPort=uiPortProbe.address().port;
+ await new Promise((ok,fail)=>uiPortProbe.close(error=>error?fail(error):ok()));
+ json(join(data,'config.json'),{baseURL,model:'deepseek-mock',language:'en','ui-web':{port:uiPort},outputViaTool:false,modelRetry:{maxRetries:0}});
  if(!staged){
   const seed=join(root,'seed-workspace.mjs');
   writeFileSync(seed,`import {openKnowledge} from './src/knowledge.mjs';
@@ -235,6 +277,17 @@ try{k.addWorkspace({id:'fixture',name:'Offline fixture',path:${JSON.stringify(ba
   mkdirSync(join(backend,'deliverables'));
   writeFileSync(join(backend,'deliverables/fixture.txt'),'Local receipt.\n');
   show('seed',`node "${seed}"`,await run(seed,[]));
+ }
+ if(!staged){
+  const input='/plugins list\n/exit\n';
+  const listed=await run(cli,['--cli'],input);
+  show('slash-plugins-list',`node "${cli}" --cli [input: /plugins list, /exit]`,listed);
+  assert.ok(listed.out.includes(`UI ui-web http://127.0.0.1:${uiPort}/`),'packaged UI must listen');
+  const ids=[...listed.out.matchAll(/^\s+\S+ ([a-z][a-z0-9-]*)\s+\[bundled\]/gm)].map(match=>match[1]).sort();
+  assert.deepEqual(ids,bundledPlugins);
+  assert.match(listed.out,/connector-wechat[^\n]*disabled/i);
+  assert.match(listed.out,/ui-web[^\n]*ready/i);
+  for(const id of externalPlugins)assert.ok(!listed.out.includes(id),id);
  }
  const turn=await run(cli,['--cli'],firstPrompt+'\n/exit\n');
  show('turn',`node "${cli}" --cli [input: ${firstPrompt}, /exit]`,turn);

@@ -42,6 +42,7 @@ public static class Desk {
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out P p);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(P p);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(P p,uint flags);
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr w,uint flags);
     [DllImport("user32.dll")] static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
     [DllImport("user32.dll")] static extern uint SendInput(uint count,Input[] inputs,int size);
@@ -58,6 +59,17 @@ public static class Desk {
             using(var stream=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None)) bitmap.Save(stream,ImageFormat.Png);
         }
     }
+    // Verify that the recognized pixels are still visible at the proposed click point.
+    public static bool MatchesPixels(string path,Rectangle screen,Rectangle image) {
+        using(var saved=new Bitmap(path))
+        using(var current=new Bitmap(screen.Width,screen.Height,PixelFormat.Format24bppRgb)) {
+            using(var g=Graphics.FromImage(current)) g.CopyFromScreen(screen.Location,Point.Empty,screen.Size,CopyPixelOperation.SourceCopy);
+            for(int y=0;y<image.Height;y++) for(int x=0;x<image.Width;x++) {
+                if((saved.GetPixel(image.X+x,image.Y+y).ToArgb() & 0xFFFFFF)!=(current.GetPixel(x,y).ToArgb() & 0xFFFFFF)) return false;
+            }
+            return true;
+        }
+    }
     public static bool Click(int x,int y,IntPtr target) {
         var point=new P{x=x,y=y};
         var hit=GetAncestor(WindowFromPoint(point),2);
@@ -66,6 +78,42 @@ public static class Desk {
         if(!GetCursorPos(out actual)||actual.x!=x||actual.y!=y||GetAncestor(WindowFromPoint(actual),2)!=hit) return false;
         mouse_event(2,0,0,0,UIntPtr.Zero); mouse_event(4,0,0,0,UIntPtr.Zero);
         return true;
+    }
+    static void CheckDragPoint(P p,IntPtr target) {
+        if(MonitorFromPoint(p,0)==IntPtr.Zero) throw new InvalidOperationException("拖拽坐标越界：路径必须位于实际显示器内");
+        if(target!=IntPtr.Zero && (!IsWindow(target) || GetAncestor(WindowFromPoint(p),2)!=target))
+            throw new InvalidOperationException("拖拽路径不在指定 HWND 上，或目标被遮挡 / 已关闭");
+    }
+    static void MoveDragCursor(P p,IntPtr target) {
+        if(!IsWindow(GetForegroundWindow())) throw new InvalidOperationException("无前台窗口");
+        CheckDragPoint(p,target);
+        P actual;
+        if(!SetCursorPos(p.x,p.y) || !GetCursorPos(out actual) || actual.x!=p.x || actual.y!=p.y)
+            throw new InvalidOperationException("鼠标未能到达指定坐标（鼠标受限或位置已变化）");
+        CheckDragPoint(actual,target);
+    }
+    public static void Drag(int fromX,int fromY,int toX,int toY,int durationMs,int steps,IntPtr target) {
+        if(!IsWindow(GetForegroundWindow())) throw new InvalidOperationException("无前台窗口");
+        var start=new P{x=fromX,y=fromY};
+        var end=new P{x=toX,y=toY};
+        CheckDragPoint(start,IntPtr.Zero);
+        CheckDragPoint(end,IntPtr.Zero);
+        var path=new P[steps+1];
+        // Validate both endpoints and every planned move before injecting a button event.
+        for(int i=0;i<=steps;i++) {
+            path[i]=new P{x=(int)Math.Round(fromX+(toX-(double)fromX)*i/steps),y=(int)Math.Round(fromY+(toY-(double)fromY)*i/steps)};
+            CheckDragPoint(path[i],target);
+        }
+        MoveDragCursor(path[0],target);
+        if((GetAsyncKeyState(1)&0x8000)!=0) throw new InvalidOperationException("鼠标左键已被按住，未开始拖拽");
+        mouse_event(2,0,0,0,UIntPtr.Zero);
+        try {
+            for(int i=1;i<=steps;i++) {
+                MoveDragCursor(path[i],target);
+                // Distribute fractional milliseconds without truncating the total.
+                Thread.Sleep(durationMs*i/steps-durationMs*(i-1)/steps);
+            }
+        } finally { mouse_event(4,0,0,0,UIntPtr.Zero); }
     }
     public static bool Wheel(int x,int y,int delta,IntPtr target) {
         var point=new P{x=x,y=y};
@@ -173,6 +221,19 @@ function Find-Elements($p) {
         if ($p.automationId) { $condition=[AndCondition]::new([Condition[]]@($condition,$byName)) } else { $condition=$byName }
     }
     return ,($root.FindAll([TreeScope]::Subtree,$condition))
+}
+function Test-EmptyUiaTree($all) {
+    # A named top-level Window is only the shell, not renderer accessibility.
+    for ($i=0;$i -lt $all.Count;$i++) {
+        try {
+            $c=$all[$i].Current
+            if ($i -eq 0 -and $c.ControlType -eq [ControlType]::Window) { continue }
+            if ($c.ControlType -ne [ControlType]::Pane -or
+                -not [string]::IsNullOrWhiteSpace($c.Name) -or
+                -not [string]::IsNullOrWhiteSpace($c.AutomationId)) { return $false }
+        } catch [ElementNotAvailableException] { }
+    }
+    return $true
 }
 function Require-Selector($id,$name) {
     if (($null -ne $id -and ($id -isnot [string] -or -not $id.Trim())) -or ($null -ne $name -and ($name -isnot [string] -or -not $name.Trim())) -or (-not $id -and -not $name)) { throw '需要非空字符串 automationId 或精确 name' }
@@ -342,6 +403,185 @@ function Select-Desktop($p) {
     if (-not $target.pattern.Current.IsSelected) { throw 'UIA 操作后未读到选中状态' }
     return @{parent=(Element-Data $parent);element=(Element-Data $target.element);isSelected=$true}
 }
+function Foreground-Rect([IntPtr]$h) {
+    if ($h -ne [Desk]::GetForegroundWindow() -or [Desk]::IsIconic($h)) { throw '目标窗口不在前台或已最小化' }
+    return [Drawing.Rectangle]::Intersect([Desk]::Rect($h),[Windows.Forms.SystemInformation]::VirtualScreen)
+}
+function Save-DesktopScreenshot($p,$r) {
+    if ($r.Width -lt 1 -or $r.Height -lt 1) { throw '无可见屏幕区域' }
+    if ($p.path) {
+        if ([string]$p.path -notmatch '^[A-Za-z]:[\\/]') { throw 'path 必须是本地绝对路径' }
+        $path=[IO.Path]::GetFullPath($p.path)
+        if ([IO.Path]::GetExtension($path) -ine '.png') { throw 'path 必须以 .png 结尾' }
+    } else {
+        $folder=Join-Path $env:SHEN_HOME 'plugin-data\desktop-win'
+        [void][IO.Directory]::CreateDirectory($folder)
+        $path=Join-Path $folder ('desktop-' + [guid]::NewGuid().ToString('N') + '.png')
+    }
+    try { [Desk]::Capture($path,$r) } catch { throw ('无法保存 PNG（路径已存在、无活动桌面或权限不足等）：' + (Reason $_.Exception)) }
+    return @{path=$path;width=$r.Width;height=$r.Height;bytes=([IO.FileInfo]::new($path)).Length}
+}
+function Clip-ScreenshotRegion($region,[Drawing.Rectangle]$bounds) {
+    if ($region -isnot [pscustomobject] -or $region.x -isnot [int] -or $region.y -isnot [int] -or
+        $region.w -isnot [int] -or $region.h -isnot [int] -or $region.w -le 0 -or $region.h -le 0) {
+        throw 'region 需要整数 x、y、w、h（屏幕物理像素），且 w/h 必须大于 0'
+    }
+    $left=[Math]::Max([long]$bounds.Left,[long]$region.x)
+    $top=[Math]::Max([long]$bounds.Top,[long]$region.y)
+    $right=[Math]::Min([long]$bounds.Right,([long]$region.x+$region.w))
+    $bottom=[Math]::Min([long]$bounds.Bottom,([long]$region.y+$region.h))
+    if ($right -le $left -or $bottom -le $top) { throw 'region 与可截图范围没有交集' }
+    $r=[Drawing.Rectangle]::FromLTRB([int]$left,[int]$top,[int]$right,[int]$bottom)
+    foreach ($screen in [Windows.Forms.Screen]::AllScreens) { if ($screen.Bounds.IntersectsWith($r)) { return $r } }
+    throw 'region 不包含任何可见显示器像素'
+}
+function Drag-Desktop($p) {
+    if ($p.PSObject.Properties['from'] -or $p.PSObject.Properties['to']) {
+        if ($p.from -isnot [pscustomobject] -or $p.to -isnot [pscustomobject] -or
+            $p.PSObject.Properties['fromX'] -or $p.PSObject.Properties['fromY'] -or $p.PSObject.Properties['toX'] -or $p.PSObject.Properties['toY']) {
+            throw '请提供 from/to 两个点对象，或提供 fromX/fromY/toX/toY（不要混用）'
+        }
+        $fromX=$p.from.x; $fromY=$p.from.y; $toX=$p.to.x; $toY=$p.to.y
+    } else { $fromX=$p.fromX; $fromY=$p.fromY; $toX=$p.toX; $toY=$p.toY }
+    if ($fromX -isnot [int] -or $fromY -isnot [int] -or $toX -isnot [int] -or $toY -isnot [int]) { throw '需要两个完整的整数坐标点（屏幕物理像素）' }
+    $duration=300; $steps=20
+    if ($null -ne $p.durationMs) {
+        if ($p.durationMs -isnot [int] -or $p.durationMs -lt 1 -or $p.durationMs -gt 10000) { throw 'durationMs 需要 1–10000 毫秒的整数' }
+        $duration=$p.durationMs
+    }
+    if ($null -ne $p.steps) {
+        if ($p.steps -isnot [int] -or $p.steps -lt 1 -or $p.steps -gt 200) { throw 'steps 需要 1–200 的整数' }
+        $steps=$p.steps
+    }
+    $target=[IntPtr]::Zero
+    if ($null -ne $p.hwnd) { $target=Handle @{hwnd=$p.hwnd} $false }
+    [Desk]::Drag($fromX,$fromY,$toX,$toY,$duration,$steps,$target)
+    return @{from=@{x=$fromX;y=$fromY};to=@{x=$toX;y=$toY};steps=$steps;durationMs=$duration}
+}
+function Await-OcrOperation($operation,[Type]$resultType) {
+    $task=$script:ocrAsTask.MakeGenericMethod($resultType).Invoke($null,@($operation))
+    return $task.GetAwaiter().GetResult()
+}
+function Get-OcrEngine([string]$text) {
+    try {
+        if (-not $script:ocrAsTask) {
+            Add-Type -AssemblyName System.Runtime.WindowsRuntime
+            $null=[Windows.Media.Ocr.OcrEngine,Windows.Media.Ocr,ContentType=WindowsRuntime]
+            $null=[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]
+            $null=[Windows.Storage.Streams.IRandomAccessStream,Windows.Storage.Streams,ContentType=WindowsRuntime]
+            $null=[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]
+            $script:ocrAsTask=[System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+                $params=$_.GetParameters()
+                $_.Name -eq 'AsTask' -and $_.IsGenericMethodDefinition -and $params.Length -eq 1 -and
+                    $params[0].ParameterType.Name -eq 'IAsyncOperation`1'
+            } | Select-Object -First 1
+            if (-not $script:ocrAsTask) { throw '无法连接 Windows Runtime 异步接口' }
+        }
+        $langs=[Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
+        $engine=$null
+        if ($text -match '[\u3400-\u9FFF]') {
+            $chinese=$langs | Where-Object { $_.LanguageTag -like 'zh-*' } | Select-Object -First 1
+            if (-not $chinese) { throw '缺少中文 OCR 语言包，请到 Windows 语言设置安装' }
+            $engine=[Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($chinese)
+        } else {
+            $engine=[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+            if (-not $engine -and $langs.Count -gt 0) { $engine=[Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langs[0]) }
+        }
+        if (-not $engine) { throw '缺少 OCR 语言包，请到 Windows 语言设置安装' }
+    } catch { throw ('Windows OCR 引擎不可用：' + (Reason $_.Exception)) }
+    return $engine
+}
+function Read-DesktopOcr($engine,[string]$path) {
+    $stream=$null; $bitmap=$null
+    try {
+        $file=Await-OcrOperation ([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)) ([Windows.Storage.StorageFile])
+        $stream=Await-OcrOperation ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+        $decoder=Await-OcrOperation ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+        $limit=[Windows.Media.Ocr.OcrEngine]::MaxImageDimension
+        if ($decoder.PixelWidth -gt $limit -or $decoder.PixelHeight -gt $limit) { throw "图片尺寸超过 Windows OCR 上限 $limit px" }
+        $bitmap=Await-OcrOperation ($decoder.GetSoftwareBitmapAsync([Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8,[Windows.Graphics.Imaging.BitmapAlphaMode]::Ignore)) ([Windows.Graphics.Imaging.SoftwareBitmap])
+        $recognized=Await-OcrOperation ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+        return @{result=$recognized;width=[int]$bitmap.PixelWidth;height=[int]$bitmap.PixelHeight}
+    } catch { throw ('无法读取截图或识别文字：' + (Reason $_.Exception)) }
+    finally { if ($bitmap) { $bitmap.Dispose() }; if ($stream) { $stream.Dispose() } }
+}
+function Find-OcrMatches($ocr,[string]$text) {
+    $needle=$text -replace '\s+',''
+    foreach ($line in $ocr.result.Lines) {
+        $words=@($line.Words)
+        $joined=[Text.StringBuilder]::new()
+        $offsets=[Collections.Generic.List[int]]::new()
+        foreach ($word in $words) {
+            [void]$joined.Append(($word.Text -replace '\s+',''))
+            $offsets.Add($joined.Length)
+        }
+        $haystack=$joined.ToString()
+        $previous=''
+        for ($search=0;$search -lt $haystack.Length;) {
+            $start=$haystack.IndexOf($needle,$search,[StringComparison]::OrdinalIgnoreCase)
+            if ($start -lt 0) { break }
+            $end=$start+$needle.Length-1
+            $search=$start+1
+            $first=0; while ($offsets[$first] -le $start) { $first++ }
+            $last=$first; while ($offsets[$last] -le $end) { $last++ }
+            $span="$first/$last"
+            if ($span -eq $previous) { continue } # same OCR words, same click target
+            $previous=$span
+            $left=$ocr.width; $top=$ocr.height; $right=0; $bottom=0
+            $matched=@(for ($i=$first;$i -le $last;$i++) {
+                $r=$words[$i].BoundingRect
+                $left=[Math]::Min($left,[Math]::Floor($r.X)); $top=[Math]::Min($top,[Math]::Floor($r.Y))
+                $right=[Math]::Max($right,[Math]::Ceiling($r.X+$r.Width)); $bottom=[Math]::Max($bottom,[Math]::Ceiling($r.Y+$r.Height))
+                $words[$i].Text
+            })
+            $rect=[Drawing.Rectangle]::FromLTRB([Math]::Max(0,$left),[Math]::Max(0,$top),[Math]::Min($ocr.width,$right),[Math]::Min($ocr.height,$bottom))
+            if ($rect.Width -gt 0 -and $rect.Height -gt 0) { @{matchText=($matched -join ' ');rect=$rect} }
+        }
+    }
+}
+function Click-DesktopText($p) {
+    if ($p.text -isnot [string] -or -not $p.text.Trim() -or $p.text.Length -gt 200) { throw 'text 需要非空文字，最长 200 字符' }
+    if ($null -ne $p.index -and ($p.index -isnot [int] -or $p.index -lt 0)) { throw 'index 需要从 0 开始的整数' }
+    if ($null -ne $p.dryRun -and $p.dryRun -isnot [bool]) { throw 'dryRun 必须为布尔值' }
+    $dry=$p.dryRun -eq $true
+    $external=$null -ne $p.screenshotPath
+    $origin=[Drawing.Point]::Empty
+    $temp=$null
+    try {
+        if ($external) {
+            if ($p.screenshotPath -isnot [string] -or $p.screenshotPath -notmatch '^[A-Za-z]:[\\/]') { throw 'screenshotPath 必须是本地绝对 PNG 路径' }
+            $path=[IO.Path]::GetFullPath($p.screenshotPath)
+            if ([IO.Path]::GetExtension($path) -ine '.png' -or [IO.DriveInfo]::new([IO.Path]::GetPathRoot($path)).DriveType -eq 'Network') { throw 'screenshotPath 必须是本地绝对 PNG 路径' }
+            if (-not [IO.File]::Exists($path)) { throw '截图文件不存在或不可读' }
+        }
+        if (-not $external -or -not $dry) {
+            try { $h=Handle @{}; $capture=Foreground-Rect $h; $origin=$capture.Location }
+            catch { throw ('无法截图：' + (Reason $_.Exception)) }
+            if ($capture.Width -lt 1 -or $capture.Height -lt 1) { throw '无法截图：无可见屏幕区域' }
+        }
+        $engine=Get-OcrEngine $p.text
+        if (-not $external) {
+            try { $saved=Save-DesktopScreenshot @{} $capture; $temp=$saved.path; $path=$temp }
+            catch { throw ('无法截图：' + (Reason $_.Exception)) }
+        }
+        $ocr=Read-DesktopOcr $engine $path
+        $rows=@(Find-OcrMatches $ocr $p.text)
+        if (-not $rows.Count) { throw '截图里找不到指定文字' }
+        if ($null -eq $p.index -and $rows.Count -gt 1) { throw "截图里匹配到 $($rows.Count) 处文字，请提供从 0 开始的 index" }
+        $index=if ($null -eq $p.index) { 0 } else { $p.index }
+        if ($index -ge $rows.Count) { throw "index 超界：仅匹配到 $($rows.Count) 处文字" }
+        $row=$rows[$index]; $image=$row.rect; $screen=$image
+        $screen.Offset($origin)
+        $x=$screen.Left+[int][Math]::Floor($screen.Width/2)
+        $y=$screen.Top+[int][Math]::Floor($screen.Height/2)
+        if (-not $dry) {
+            if ($ocr.width -ne $capture.Width -or $ocr.height -ne $capture.Height) { throw '截图尺寸与当前前台窗口不一致，未点击；请重新截图' }
+            if (-not (Foreground-Rect $h).Equals($capture)) { throw '前台窗口位置或尺寸已变，未点击；请重新截图' }
+            if (-not [Desk]::MatchesPixels($path,$screen,$image) -or [Desk]::GetForegroundWindow() -ne $h -or -not [Desk]::Click($x,$y,$h)) { throw '目标像素或窗口已变化、被遮挡或不可达，未注入点击；请重新截图' }
+        }
+        return @{matchText=$row.matchText;confidence=$null;bbox=(Rect-Data $screen);x=$x;y=$y;index=$index;matchCount=$rows.Count;dryRun=$dry;injected=(-not $dry);coordinateSpace=$(if ($external -and $dry) {'image'} else {'screen'})}
+    } finally { if ($temp) { try { [IO.File]::Delete($temp) } catch { } } }
+}
 function Run-Desktop($tool,$p) {
     switch ($tool) {
         'desktop_scroll' {
@@ -436,31 +676,30 @@ function Run-Desktop($tool,$p) {
             return $row
         }
         'desktop_screenshot' {
-            if ($null -ne $p.hwnd -or $p.title) {
-                $h=Handle $p
-                if ($h -ne [Desk]::GetForegroundWindow() -or [Desk]::IsIconic($h)) { throw '目标窗口不在前台或已最小化' }
-                $r=[Drawing.Rectangle]::Intersect([Desk]::Rect($h),[Windows.Forms.SystemInformation]::VirtualScreen)
-            } else { $r=[Windows.Forms.Screen]::PrimaryScreen.Bounds }
-            if ($r.Width -lt 1 -or $r.Height -lt 1) { throw '无可见屏幕区域' }
-            if ($p.path) {
-                if ([string]$p.path -notmatch '^[A-Za-z]:[\\/]') { throw 'path 必须是本地绝对路径' }
-                $path=[IO.Path]::GetFullPath($p.path)
-                if ([IO.Path]::GetExtension($path) -ine '.png') { throw 'path 必须以 .png 结尾' }
-            } else {
-                $folder=Join-Path $env:SHEN_HOME 'plugin-data\desktop-win'
-                [void][IO.Directory]::CreateDirectory($folder)
-                $path=Join-Path $folder ('desktop-' + [guid]::NewGuid().ToString('N') + '.png')
-            }
-            try { [Desk]::Capture($path,$r) } catch { throw ('无法保存 PNG（路径已存在、无活动桌面或权限不足等）：' + (Reason $_.Exception)) }
-            return @{path=$path;width=$r.Width;height=$r.Height;bytes=([IO.FileInfo]::new($path)).Length}
+            $hasRegion=$null -ne $p -and $null -ne $p.PSObject.Properties['region']
+            $r=if ($null -ne $p.hwnd -or $p.title) { Foreground-Rect (Handle $p) }
+               elseif ($hasRegion) { [Windows.Forms.SystemInformation]::VirtualScreen }
+               else { [Windows.Forms.Screen]::PrimaryScreen.Bounds }
+            if ($hasRegion) { $r=Clip-ScreenshotRegion $p.region $r }
+            if ([long]$r.Width * $r.Height -gt 64000000) { throw '截图区域超过 6400 万像素；请缩小 region' }
+            $result=Save-DesktopScreenshot $p $r
+            $result.region=@{x=$r.X;y=$r.Y;w=$r.Width;h=$r.Height}
+            if ($hasRegion -and ($r.X -ne $p.region.x -or $r.Y -ne $p.region.y -or $r.Width -ne $p.region.w -or $r.Height -ne $p.region.h)) { $result.clipped=$true }
+            return $result
         }
+        'desktop_click_text' { return (Click-DesktopText $p) }
         'desktop_uia_tree' {
             $limit=200
             if ($null -ne $p.limit) { $limit=[int]$p.limit }
             if ($limit -lt 1 -or $limit -gt 500) { throw 'limit 必须在 1 到 500 之间' }
             $all=Find-Elements $p
             $rows=@(for ($i=0;$i -lt [Math]::Min($limit,$all.Count);$i++) { try { $row=Element-Data $all[$i]; if ($p.includeState -eq $true) { Add-ElementState $row $all[$i] }; $row } catch [ElementNotAvailableException] { } })
-            return @{elements=$rows;count=$rows.Count;matched=$all.Count;truncated=($all.Count -gt $limit)}
+            $result=@{elements=$rows;count=$rows.Count;matched=$all.Count;truncated=($all.Count -gt $limit)}
+            # A miss under an exact filter does not imply a missing accessibility tree.
+            if (-not $p.automationId -and -not $p.name -and (Test-EmptyUiaTree $all)) {
+                $result.hint='该窗口没有暴露无障碍树（Electron/Chromium 常见）。可在目标程序启动参数加 --force-renderer-accessibility，或用 CDP 方式连接'
+            }
+            return $result
         }
         'desktop_uia_invoke' {
             if (-not $p.automationId -and -not $p.name) { throw '需要 automationId 或精确 name' }
@@ -481,6 +720,7 @@ function Run-Desktop($tool,$p) {
             }
             return @{action=$action;element=$before}
         }
+        'desktop_drag' { return (Drag-Desktop $p) }
         'desktop_click' {
             if ($p.x -isnot [int] -or $p.y -isnot [int]) { throw '需要整数 x 和 y（屏幕物理像素）' }
             $target=[IntPtr]::Zero
@@ -499,26 +739,31 @@ function Run-Desktop($tool,$p) {
     }
 }
 
-$hwnd=@{type='string';description='Decimal HWND returned by desktop_window.'}
-$title=@{type='string';description='Exact top-level window title.'}
-$coord=@{type='integer';description='Screen coordinate in physical pixels.'}
+$hwnd=@{type='string';description='Decimal HWND from desktop_window.'}
+$title=@{type='string';description='Exact top-level title.'}
+$coord=@{type='integer';description='Physical screen pixels.'}
+$point=@{type='object';properties=@{x=$coord;y=$coord};required=@('x','y')}
+$extent=@{type='integer';minimum=1;description='Size in px; >0.'}
+$region=@{type='object';description='Screen rect in physical px; clips to bounds.';properties=@{x=$coord;y=$coord;w=$extent;h=$extent};required=@('x','y','w','h')}
 $tools=@(
-    @{name='desktop_scroll';description='Scroll a foreground HWND. Use x/y + delta or up/down + amount (wheel detents; default 1).';parameters=@{hwnd=$hwnd;x=$coord;y=$coord;delta=@{type='integer';description='Signed wheel units; +120 is one up detent.'};direction=@{type='string';enum=@('up','down')};amount=@{type='integer';minimum=1;maximum=100}};required=@('hwnd')},
-    @{name='desktop_wait';description='Poll for a window, UIA element, or UIA value change. A timeout is returned normally.';parameters=@{condition=@{type='string';enum=@('element_appears','element_disappears','value_changes','window_appears')};target=@{type='string';description='Exact window title for window_appears; otherwise exact AutomationId (first) or Name.'};hwnd=$hwnd;title=$title;timeoutMs=@{type='integer';minimum=1;maximum=60000;default=5000};intervalMs=@{type='integer';minimum=1;maximum=60000;default=200}};required=@('condition','target')},
-    @{name='desktop_key';description='Send one key chord (ctrl+c, alt+tab, win+d, enter, f5) to the current foreground.';parameters=@{hwnd=$hwnd;title=$title;keys=@{type='string';minLength=1;maxLength=80}};required=@('keys')},
-    @{name='desktop_clipboard';description='Read or write Unicode text on the Windows clipboard. An empty write clears it.';parameters=@{action=@{type='string';enum=@('read','write')};text=@{type='string';maxLength=100000}};required=@('action')},
-    @{name='desktop_uia_set_value';description='Set and read back a unique writable UIA ValuePattern without moving focus.';parameters=@{hwnd=$hwnd;title=$title;automationId=@{type='string'};name=@{type='string'};value=@{type='string';maxLength=10000}};required=@('value')},
-    @{name='desktop_uia_select';description='Select a unique UIA item by exact name or zero-based index; verify IsSelected.';parameters=@{hwnd=$hwnd;title=$title;parentId=@{type='string'};parentName=@{type='string'};itemName=@{type='string'};itemIndex=@{type='integer';minimum=0}}},
-    @{name='desktop_window_move';description='Move and resize a normal window by HWND or exact title; read back the actual bounds.';parameters=@{hwnd=$hwnd;title=$title;x=$coord;y=$coord;w=@{type='integer';minimum=1};h=@{type='integer';minimum=1};bringToFront=@{type='boolean';default=$false}};required=@('x','y','w','h')},
-    @{name='desktop_screenshot';description='Save a PNG of the primary screen or a specified foreground window. Does not overwrite.';parameters=@{path=@{type='string';description='Optional absolute local PNG path.'};hwnd=$hwnd;title=$title}},
-    @{name='desktop_uia_tree';description='List UI Automation elements in one window (default: foreground); filter by exact ID or name.';parameters=@{hwnd=$hwnd;title=$title;automationId=@{type='string'};name=@{type='string'};includeState=@{type='boolean';description='Read available scroll/range, value, and selection patterns.'};limit=@{type='integer';minimum=1;maximum=500}}},
-    @{name='desktop_uia_invoke';description='Operate one unique UIA element by exact automationId or name. No coordinate fallback.';parameters=@{hwnd=$hwnd;title=$title;automationId=@{type='string'};name=@{type='string'};action=@{type='string';enum=@('invoke','value','toggle')};value=@{type='string'}}},
-    @{name='desktop_click';description='Left-click explicit screen coordinates when UIA is unavailable; optional HWND guards the hit target.';parameters=@{x=$coord;y=$coord;hwnd=$hwnd};required=@('x','y')},
-    @{name='desktop_type';description='Inject Unicode text into the focused control. An explicit HWND must already be foreground.';parameters=@{text=@{type='string';minLength=1;maxLength=10000};hwnd=$hwnd};required=@('text')},
-    @{name='desktop_window';description='List visible titled windows, activate one by HWND or exact title, read its rectangle, or move/resize it.';parameters=@{action=@{type='string';enum=@('list','focus','rect','move')};hwnd=$hwnd;title=$title;x=$coord;y=$coord;width=@{type='integer';minimum=1};height=@{type='integer';minimum=1}}}
+    @{name='desktop_scroll';description='Scroll foreground: x,y+delta or direction+amount (1–100 detents; default 1).';parameters=@{hwnd=$hwnd;x=$coord;y=$coord;delta=@{type='integer';description='Signed wheel units (+120 = 1 up detent).'};direction=@{type='string';enum=@('up','down')};amount=@{type='integer';minimum=1;maximum=100}};required=@('hwnd')},
+    @{name='desktop_wait';description='Poll window/UIA; timeout returns {ok:false,error:"timeout"}. Times in ms.';parameters=@{condition=@{type='string';enum=@('element_appears','element_disappears','value_changes','window_appears')};target=@{type='string';description='Exact title for window_appears; else exact AutomationId, then Name.'};hwnd=$hwnd;title=$title;timeoutMs=@{type='integer';minimum=1;maximum=60000;default=5000};intervalMs=@{type='integer';minimum=1;maximum=60000;default=200}};required=@('condition','target')},
+    @{name='desktop_key';description='One chord to foreground (ctrl+c, alt+tab, win+d, enter, f5).';parameters=@{hwnd=$hwnd;title=$title;keys=@{type='string';minLength=1;maxLength=80}};required=@('keys')},
+    @{name='desktop_clipboard';description='Unicode clipboard read|write (≤100000 UTF-16 units); empty write clears.';parameters=@{action=@{type='string';enum=@('read','write')};text=@{type='string';maxLength=100000}};required=@('action')},
+    @{name='desktop_uia_set_value';description='Set/read back unique writable UIA ValuePattern; no focus change.';parameters=@{hwnd=$hwnd;title=$title;automationId=@{type='string'};name=@{type='string'};value=@{type='string';maxLength=10000}};required=@('value')},
+    @{name='desktop_uia_select';description='Unique UIA parent/item; exact name or 0-based index; verify IsSelected.';parameters=@{hwnd=$hwnd;title=$title;parentId=@{type='string'};parentName=@{type='string'};itemName=@{type='string'};itemIndex=@{type='integer';minimum=0}}},
+    @{name='desktop_window_move';description='Move/resize normal window (px) by HWND or exact title; return actual bounds.';parameters=@{hwnd=$hwnd;title=$title;x=$coord;y=$coord;w=@{type='integer';minimum=1};h=@{type='integer';minimum=1};bringToFront=@{type='boolean';default=$false}};required=@('x','y','w','h')},
+    @{name='desktop_screenshot';description='Save original PNG (no overwrite) and show a preview to vision models. Map preview pixels to physical screen coords using region and imageWidth/imageHeight.';parameters=@{path=@{type='string';description='Absolute local PNG path.'};hwnd=$hwnd;title=$title;region=$region;full=@{type='boolean';default=$false;description='Show original instead of <=1600px preview, subject to size caps.'}}},
+    @{name='desktop_uia_tree';description='List window UIA tree (default foreground); exact automationId/name filters.';parameters=@{hwnd=$hwnd;title=$title;automationId=@{type='string'};name=@{type='string'};includeState=@{type='boolean';description='Available scroll/range, value, selection patterns.'};limit=@{type='integer';minimum=1;maximum=500}}},
+    @{name='desktop_uia_invoke';description='Act on one exact UIA automationId/name match; no coordinate fallback.';parameters=@{hwnd=$hwnd;title=$title;automationId=@{type='string'};name=@{type='string'};action=@{type='string';enum=@('invoke','value','toggle')};value=@{type='string'}}},
+    @{name='desktop_click_text';description='OCR coordinate fallback, not UIA; method:"coords". Clicks target foreground.';parameters=@{text=@{type='string';description='Match text (≤200 UTF-16 units).'};screenshotPath=@{type='string';description='Absolute local PNG; image-relative preview.'};index=@{type='integer';description='0-based match in OCR order.'};dryRun=@{type='boolean';description='Locate only; no mouse move/click.'}};required=@('text')},
+    @{name='desktop_drag';description='Left drag: fromX/fromY/toX/toY or from/to. Optional HWND guards path.';parameters=@{fromX=$coord;fromY=$coord;toX=$coord;toY=$coord;from=$point;to=$point;hwnd=$hwnd;durationMs=@{type='integer';minimum=1;maximum=10000;default=300;description='1–10000 ms; default 300.'};steps=@{type='integer';minimum=1;maximum=200;default=20;description='1–200 moves; default 20.'}}},
+    @{name='desktop_click';description='Left-click screen coords if no UIA; optional HWND guards hit target.';parameters=@{x=$coord;y=$coord;hwnd=$hwnd};required=@('x','y')},
+    @{name='desktop_type';description='Type Unicode into focused control; explicit HWND must be foreground.';parameters=@{text=@{type='string';minLength=1;maxLength=10000};hwnd=$hwnd};required=@('text')},
+    @{name='desktop_window';description='List visible titled windows; focus/rect/move (px) by HWND or exact title.';parameters=@{action=@{type='string';enum=@('list','focus','rect','move')};hwnd=$hwnd;title=$title;x=$coord;y=$coord;width=@{type='integer';minimum=1};height=@{type='integer';minimum=1}}}
 )
-$methods=@{desktop_scroll='win32';desktop_wait='uia';desktop_key='win32';desktop_clipboard='dotnet';desktop_uia_set_value='uia';desktop_uia_select='uia';desktop_window_move='win32';desktop_screenshot='dotnet';desktop_uia_tree='uia';desktop_uia_invoke='uia';desktop_click='coords';desktop_type='win32';desktop_window='win32'}
-$labels=@{desktop_scroll='滚动';desktop_wait='等待';desktop_key='组合键';desktop_clipboard='剪贴板';desktop_uia_set_value='设置 UIA 值';desktop_uia_select='选择 UIA 项';desktop_window_move='移动窗口';desktop_screenshot='截图';desktop_uia_tree='读取 UIA 树';desktop_uia_invoke='调用 UIA';desktop_click='坐标点击';desktop_type='输入文本';desktop_window='窗口操作'}
+$methods=@{desktop_scroll='win32';desktop_wait='uia';desktop_key='win32';desktop_clipboard='dotnet';desktop_uia_set_value='uia';desktop_uia_select='uia';desktop_window_move='win32';desktop_screenshot='dotnet';desktop_uia_tree='uia';desktop_uia_invoke='uia';desktop_click='coords';desktop_drag='coords';desktop_click_text='coords';desktop_type='win32';desktop_window='win32'}
+$labels=@{desktop_scroll='滚动';desktop_wait='等待';desktop_key='组合键';desktop_clipboard='剪贴板';desktop_uia_set_value='设置 UIA 值';desktop_uia_select='选择 UIA 项';desktop_window_move='移动窗口';desktop_screenshot='截图';desktop_uia_tree='读取 UIA 树';desktop_uia_invoke='调用 UIA';desktop_click='坐标点击';desktop_drag='坐标拖拽';desktop_click_text='识图坐标点击';desktop_type='输入文本';desktop_window='窗口操作'}
 while ($null -ne ($line=[Console]::In.ReadLine())) {
     try { $request=ConvertFrom-Json -InputObject $line } catch { continue }
     if ($request.v -ne 1) { continue }

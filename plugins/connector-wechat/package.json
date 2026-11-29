@@ -1,0 +1,26 @@
+{
+  "name": "a2p2a-plugin-connector-wechat",
+  "version": "0.1.0",
+  "license": "BSD-3-Clause",
+  "type": "module",
+  "peerDependencies": {
+    "a2p2a-agents": ">=0.1.1"
+  },
+  "files": [
+    "LICENSE",
+    "README.md",
+    "copy.mjs",
+    "index.mjs",
+    "media.mjs",
+    "protocol.mjs",
+    "shen-plugin.json",
+    "store.mjs",
+    "translate.mjs"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tendQQ/a2p2a-agents.git",
+    "directory": "plugins/connector-wechat"
+  },
+  "private": false
+}

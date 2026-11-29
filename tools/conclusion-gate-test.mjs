@@ -1,8 +1,10 @@
+import './host-peer-test-setup.mjs';
 import assert from 'node:assert/strict';
 import {mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {queueOutbox,drainOutbox,outboxIdState} from '../plugins/connector-wechat/store.mjs';
+
+const {queueOutbox,drainOutbox,outboxIdState}=await import('../plugins/connector-wechat/store.mjs');
 import {needsConclusion,logConclusionGate,settleConclusionDeliveries,sendMessageTools,clearDelivered,deliveredSince} from '../src/send-tool.mjs';
 const home=mkdtempSync(join(tmpdir(),'shen-conclusion-gate-'));
 process.env.SHEN_HOME=home;

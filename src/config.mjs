@@ -4,6 +4,7 @@ import {isAbsolute,join} from 'node:path';
 import {atomicJson,readJson} from './storage.mjs';
 
 import {resolveHome} from './home.mjs';
+import {resolveLanguage,setLanguage} from './i18n.mjs';
 
 export {resolveHome};
 export const HOME=resolveHome();
@@ -15,7 +16,6 @@ const DEFAULTS={
  baseURL:'https://api.deepseek.com/v1',
  model:'deepseek-flash',
  sessionId:'shen-main',
- language:'zh-CN',
  // ★ 一次模型调用的两条超时（毫秒；用户口径 2026-11-13，实测定下来的值，别自己再调）：
  //   streamIdleTimeoutMs = 内核的「流空闲超时」。它只管**两个数据块之间的空档**（idleWatchdog
  //     每等到一个块就重新计时，见 @deepseek-ai/dsh-timeout），实测最坏 23.4s 首字、19.1s 块间空档，
@@ -51,6 +51,9 @@ const delays=value=>({value,type:'nonempty array of positive timer milliseconds'
 const directory={value:'',type:'empty string or absolute path',string:true,
  check:v=>typeof v==='string'&&!v.includes('\0')&&(v===''||isAbsolute(v))};
 const CORE={
+ pluginMirrors:{value:[],type:'array of up to 8 URL template strings',
+  check:v=>Array.isArray(v)&&v.length<=8&&v.every(s=>typeof s==='string'&&s.length<=2048)},
+ mirrorFirst:{value:false,type:'boolean',check:v=>typeof v==='boolean'},
  'processPlugins.readyTimeoutMs':ms(30000),
  'processPlugins.callTimeoutMs':ms(300000),
  'modelRetry.maxRetries':int(5,0),
@@ -174,6 +177,9 @@ export function configDefaults(group){
  return out;
 }
 export function loadConfigFile(home=HOME){return readJson(CONFIG(home),{});}
+export function initLanguage(home=HOME){
+ return setLanguage(resolveLanguage(undefined,undefined,undefined,loadConfigFile(home)?.language));
+}
 export function loadConfig(home=HOME){return configWithDefaults(loadConfigFile(home));}
 function configWithDefaults(raw){
  const out={...DEFAULTS,...raw};
@@ -184,8 +190,9 @@ function configWithDefaults(raw){
   catch(error){
    // An invalid spawn quota must not block normal dispatch or application startup.
    // The dispatcher reads the same settings separately and fails closed for spawn_task.
-   if(!key.startsWith('spawn.'))throw error;
-   value=null;
+   if(key==='pluginMirrors'||key==='mirrorFirst')value=structuredClone(def.value);
+   else if(key.startsWith('spawn.'))value=null;
+   else throw error;
   }
   if(key.includes('.')){
    const head=key.split('.')[0];
@@ -263,6 +270,15 @@ export function resolveCoreSettings(group,home,environment=process.env){
  const file=home?loadConfigFile(home):{};
  for(const [key,def] of Object.entries(CORE)){
   if(key.startsWith(`${group}.`))putAt(out,key.slice(group.length+1),effective(def,[key],file,undefined,def.value,environment));
+ }
+ return out;
+}
+export function resolvePluginDownloadSettings(home,warn=message=>console.error(message)){
+ const file=loadConfigFile(home);
+ const out={};
+ for(const key of ['pluginMirrors','mirrorFirst']){
+  try{out[key]=effective(CORE[key],[key],file);}
+  catch(error){warn(error.message);out[key]=structuredClone(CORE[key].value);}
  }
  return out;
 }

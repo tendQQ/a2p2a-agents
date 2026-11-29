@@ -1,7 +1,11 @@
 import {t} from './i18n.mjs';
 import {loadDsh,resolveDsh} from './dsh-loader.mjs';
 import {join,dirname,extname} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {readFileSync,readdirSync} from 'node:fs';
+import {legacyMcpNames,loadMcpPlugin} from './mcp.mjs';
+import {mcpRedactor} from './mcp-management.mjs';
+import {redactMcpEvent,redactMcpChunk,McpPrivacyPersistence} from './mcp-privacy.mjs';
 import {installMcpSlimmers} from './mcp-slim.mjs';
 import {installModelRetry,classifyModelFailure,summarizeFailureSequence} from './model-retry.mjs';
 import {CONFIG_DEFAULTS,loadConfig} from './config.mjs';
@@ -34,6 +38,7 @@ function piCatalogDir(){
    dir=parent;
   }
  }catch{/* 解析不到就走下面的候选 */ }
+ if(!process.env.SHEN_DSH_ANCHOR)candidates.push(fileURLToPath(new URL('../vendor/kernel/node_modules/@earendil-works/pi-ai/dist/providers/data/',import.meta.url)));
  candidates.push(join(process.cwd(),'node_modules','@earendil-works','pi-ai','dist','providers','data'));
  for(const dir of candidates){
   try{if(readdirSync(dir).length)return dir;}catch{}
@@ -265,7 +270,7 @@ export async function createKernel({models,model,baseURL,apiKeyEnv='SHEN_API_KEY
 
   if(home){
    const persistence=await loadDsh('dsh-session-persistence-jsonl');
-   fibers.push(ctx.plugin(persistence.default||persistence,{root:join(home,'sessions'),compression:'none'}));
+   fibers.push(ctx.plugin(McpPrivacyPersistence(persistence.default||persistence),{root:join(home,'sessions'),compression:'none'}));
   }
   let attachmentStore=null;
   if(home){
@@ -532,20 +537,55 @@ export async function createKernel({models,model,baseURL,apiKeyEnv='SHEN_API_KEY
    maxToolBytes:Number(mcpSlim?.maxToolBytes)||3000,
    onNote:message=>notify({type:'warning',message}),
   });
-  for(const server of mcpServers){
+  const mcpStates=new Map(), mcpConnections=new Map(), mcpFibers=new Map();
+  const reservedToolNames=new Set(), mcpNameClaims=new Map();
+  async function mountMcp(server,{managed=false}={}){
+   const {serverName:name}=server;
+   const transport=server.transport==='http'?'streamable-http':server.transport??'stdio';
+   const redact=mcpRedactor(server);
+   const started=performance.now();
+   const report=status=>{
+    if(status.reason)status={...status,reason:redact(status.reason)};
+    mcpStates.set(name,{serverName:name,transport,...status});
+    if(status.state==='connected')notify({type:'warning',message:t('runtime.mcp.connected',{name:redact(name)})});
+   };
+   report({state:'connecting'});
    try{
-    const mcp=await loadDsh('dsh-mcp-client');
-    const fiber=ctx.plugin(mcp,server);
-    await fiber;
+    const {mcpBridge}=await loadMcpPlugin();
+    const fiber=ctx.plugin(mcpBridge({report,reserved:reservedToolNames,claims:mcpNameClaims,
+     log:text=>{const message=redact(text);notify({type:'log',level:'warn',message});notify({type:'warning',message});},
+     onConnection:connection=>mcpConnections.set(name,connection)}),{...server,transport,legacyNames:!!server[legacyMcpNames],forceDiscovery:managed});
     fibers.push(fiber);
-    notify({type:'warning',message:t('runtime.mcp.connected',{name:server.serverName})});
-   }catch(error){notify({type:'warning',message:t('runtime.mcp.not-loaded',{name:server.serverName,message:error.message})});}
+    mcpFibers.set(name,fiber);
+    await fiber;
+   }catch(error){
+    const message=redact(error.message);
+    report({state:'unavailable',reason:message});
+    notify({type:'warning',message:t('runtime.mcp.not-loaded',{name:redact(name),message})});
+   }
+   return {...mcpStates.get(name),tools:mcpConnections.get(name)?.toolNames()??[],elapsedMs:Math.round(performance.now()-started)};
   }
+  async function unmountMcp(name){
+   const fiber=mcpFibers.get(name);
+   if(fiber){
+    await fiber.dispose();
+    mcpFibers.delete(name);
+    const index=fibers.indexOf(fiber);
+    if(index>=0)fibers.splice(index,1);
+   }
+   mcpConnections.delete(name);
+   mcpStates.delete(name);
+   for(const [toolName,owner] of mcpNameClaims)if(owner.startsWith(name+'\0'))mcpNameClaims.delete(toolName);
+  }
+  // Mount compatibility adapters first so external aliases cannot take their names.
+  for(const server of [...mcpServers].sort((a,b)=>Number(!!b[legacyMcpNames])-Number(!!a[legacyMcpNames])))await mountMcp(server);
   await new Promise(resolve=>setImmediate(resolve));
   const {PERSONA_PREFIX_SECTION}=await loadDsh('dsh-system-prompt');
   const llm=await loadDsh('dsh-llm');
-  ctx.on('agent/assistant-stream',({frame})=>{if(frame.type==='chunk')notify({type:'stream',chunk:frame.chunk});});
-  ctx.on('session/event',(session,event)=>notify({type:'session',sessionId:session?.id,event}));
+  ctx.on('agent/assistant-stream',({frame})=>{
+   if(frame.type==='chunk')notify({type:'stream',chunk:redactMcpChunk(frame)});
+  });
+  ctx.on('session/event',(session,event)=>notify({type:'session',sessionId:session?.id,event:redactMcpEvent(event)}));
   ctx.on('agent/error',payload=>notify({type:'error',message:payload?.error?.message||String(payload?.error||t('runtime.create-kernel.unknown-error')),code:payload?.error?.code}));
 
      const imageType=path=>({'.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp','.gif':'image/gif'})[extname(String(path||'')).toLowerCase()]||'';
@@ -570,6 +610,11 @@ export async function createKernel({models,model,baseURL,apiKeyEnv='SHEN_API_KEY
     finalRoute=await ensureEffort(modelEntry,effort);
     finalModel=modelEntry.model;
    }
+   // DSH scope-local tools shadow globals. Reserve their original names and
+   // move only an external MCP alias when a new agent would shadow it.
+   const count=reservedToolNames.size;
+   for(const tool of tools)reservedToolNames.add(tool.name);
+   if(reservedToolNames.size!==count)for(const connection of mcpConnections.values())connection.avoidConflicts();
    const setup=agentCtx=>{
     if(override)agentCtx.systemPrompt.section({name:PERSONA_PREFIX_SECTION,order:0,text:override});
     for(const section of sections)agentCtx.systemPrompt.section(section);
@@ -621,6 +666,11 @@ export async function createKernel({models,model,baseURL,apiKeyEnv='SHEN_API_KEY
    /** 这次失败该不该重试（纯函数，给 dispatch 写备注用）。 */
    classifyModelFailure,
    /** MCP 瘦身的实测数字（工具 schema + server instructions 的省下量）。 */
+   mcpStatus:()=>[...mcpStates.values()].map(status=>({...status,toolCount:mcpConnections.get(status.serverName)?.toolNames().length??0})),
+   ...(permissionGuard?.role==='guest'?{}:{
+    mountManagedMcp:server=>mountMcp(server,{managed:true}),
+    unmountManagedMcp:unmountMcp,
+   }),
    mcpSlim:()=>({...slimmer.stats,saved:slimmer.stats.before-slimmer.stats.after,summary:slimmer.summary()}),
    /**
     * 这次真正交给适配器的**路由清单**（含思考档位变体）。

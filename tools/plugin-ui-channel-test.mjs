@@ -1,3 +1,4 @@
+import './host-peer-test-setup.mjs';
 /**
  * 插件（界面 / 常驻件 / 通道）的接线测试。
  *

@@ -1,3 +1,4 @@
+import {legacyMcpNames} from '../src/mcp.mjs';
 /**
  * MCP 瘦身回归测试。
  *
@@ -262,7 +263,7 @@ await new Promise(resolve=>model.listen(0,'127.0.0.1',resolve));
 const baseURL=`http://127.0.0.1:${model.address().port}/v1`;
 process.env.SHEN_API_KEY='mock';
 
-const mcpServers=[{serverName:'fat',transport:'stdio',command:process.execPath,args:[serverScript],failOnStartupError:true}];
+const mcpServers=[{serverName:'fat',[legacyMcpNames]:true,transport:'stdio',command:process.execPath,args:[serverScript],failOnStartupError:true}];
 
 async function boot(slim){
  const home=mkdtempSync(join(tmpdir(),'shen2-slim-'));

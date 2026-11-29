@@ -41,8 +41,9 @@ export function pluginPromptSections(host,side){
  *
  * @param host 插件宿主（不传就只给核心工具：老调用方/测试照样能用）
  */
-export function backendTools({workspace,knowledge,taskId,host,writeLockTimeoutMs=CONFIG_DEFAULTS.writeLockTimeoutMs,guestWebTools=null,onWriteLockWait,depth,spawn,home}){
+export function backendTools({workspace,knowledge,taskId,host,writeLockTimeoutMs=CONFIG_DEFAULTS.writeLockTimeoutMs,guestWebTools=null,onWriteLockWait,depth,spawn,home,kernel}){
  if(typeof workspace?.id!=='string'||!workspace.id.trim())throw new Error(t('dispatch.backend-tools.backend-tools-require-valid'));
+ const childTool=spawn?spawnTaskTool(spawn):null;
  const core=[
   // 后端**自己**能把产物搬到交付目录（用户："不要老是让前端去搬"）。
   // 读写范围：整台电脑都能读、能改（用户口径："后端肯定是可以要改外面……哪哪都能改"），
@@ -55,16 +56,16 @@ export function backendTools({workspace,knowledge,taskId,host,writeLockTimeoutMs
    denyWriteRoots:()=>knowledge.listWorkspaces().map(row=>row.path)}),
   ...commandTools({cwd:workspace.path,depth,home}),
   ...taskTools({knowledge,taskId,workspacePath:workspace.path}),
-  ...(spawn?[spawnTaskTool(spawn),tool('child_task_list','Read your own direct children and their recorded outcomes once; this does not wait. Do not poll.',
+  ...(childTool?[childTool,tool('child_task_list','Read your own direct children and their recorded outcomes once; this does not wait. Do not poll.',
    {},[],async()=>knowledge.taskFamily(taskId))]:[]),
   ...skillTools({knowledge,workspaceId:workspace.id}),
   ...noteTools({knowledge,workspacePath:workspace.path}),
-  ...(guestWebTools?guestWebTools():builtinToolGroups({side:'backend',cwd:workspace.path,home})),
+  ...(guestWebTools?guestWebTools():builtinToolGroups({side:'backend',cwd:workspace.path,home,kernel})),
   // r26：后端不挂 send_message（用户口径：后端不跟人沟通，活通过 finish_task 交回前端）
   ...endTurnTools({channels:()=>host?.channels?.()||[],side:'backend'}),
  ];
  const plugin=host&&typeof host.toolsFor==='function'
-  ?host.toolsFor('backend',{cwd:workspace.path,workspace:workspace.path})
+  ?host.toolsFor('backend',{cwd:workspace.path,workspace:workspace.path},childTool?{spawnTask:childTool.execute}:{})
   :[];
  return [...core,...plugin];
 }
@@ -497,7 +498,7 @@ export function createDispatcher({kernel,knowledge,bus,home,resolveBackendModel,
     ],
     // 插件工具按**这个任务的工作区**现算：交付/读图都写到工作区里，不写启动目录
     ...(!permissionGuard?{meta:{DEPTH:depth}}:{}),
-    tools:[...backendTools({workspace,knowledge,taskId:task.id,host,writeLockTimeoutMs,guestWebTools,home,
+    tools:[...backendTools({workspace,knowledge,taskId:task.id,host,writeLockTimeoutMs,guestWebTools,home,kernel,
      ...(!permissionGuard?{depth,spawn:args=>spawnChild(task.id,workspace.id,args)}:{}),
      onWriteLockWait:({path,position,waitedMs})=>{
       // 已有 warning 出口同时在终端和网页展示；不伪造任务状态或触发微信完成通知。

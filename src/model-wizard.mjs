@@ -27,9 +27,9 @@ export async function pickModelId({home,io,question=t('model-wizard.pick-model-i
 export async function wizardAddModel({home,io,patch={},id,wizard=false}){
  const registry=loadRegistry(home);
  // wizard=true 才逐项问；参数已经给全就别再问——否则会把后面的输入吃掉
- const askOr=async(question,fallback='')=>{
-  if(!wizard)return fallback;
-  return String(await io.ask(question)).trim();
+ const askOr=async(question,options)=>{
+  if(!wizard)return '';
+  return String(await io.ask(question,options)).trim();
  };
  let wanted=String(id||'').trim();
  if(!wanted)wanted=await askOr(t('model-wizard.wizard-add-model.model-id-short-name'));
@@ -39,7 +39,7 @@ export async function wizardAddModel({home,io,patch={},id,wizard=false}){
  const baseURL=(patch.baseURL||await askOr(t('model-wizard.base-url.endpoint-url-arg1', {arg1: `${defaults.baseURL}`}))||defaults.baseURL).replace(/\/$/,'');
  const modelName=patch.model||await askOr(t('model-wizard.model-name.model-name-deepseek-chat'));
  if(!modelName)throw new Error(t('model-wizard.wizard-add-model.model-name-required'));
- const apiKey=patch.apiKey||await askOr(t('model-wizard.api-key.api-key-stored-only'));
+ const apiKey=patch.apiKey||await askOr(t('model-wizard.api-key.api-key-stored-only'),{secret:true});
  const effort=patch.reasoningEffort!==undefined?patch.reasoningEffort:(await askOr(t('model-wizard.effort.reasoning-effort-enter-off'))||'off');
  const note=patch.note!==undefined?patch.note:await askOr(t('model-wizard.note.notes-when-should-model'));
  const next=addModel(home,{id:wanted,label:patch.label,baseURL,model:modelName,apiKeyEnv:patch.apiKeyEnv,contextWindow:patch.contextWindow,note,reasoningEffort:effort});

@@ -1,0 +1,8 @@
+export default {
+  "zh-CN": {
+    "dsh-loader.resolve-dsh.dsh-installed-run-npm": "未安装 DSH 依赖，请运行 npm install；开发环境可设置 SHEN_DSH_ANCHOR 指向已安装的 dsh/package.json。"
+  },
+  "en": {
+    "dsh-loader.resolve-dsh.dsh-installed-run-npm": "DSH is not installed. Run npm install, or set SHEN_DSH_ANCHOR to the installed dsh/package.json in a development environment."
+  }
+};

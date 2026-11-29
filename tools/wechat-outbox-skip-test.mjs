@@ -1,3 +1,4 @@
+import './host-peer-test-setup.mjs';
 /**
  * B6a 回归：发送队列卡住要放行。
  *
@@ -10,8 +11,9 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,existsSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {queueOutbox,drainOutbox,saveOwner,outboxPath,outboxFailedPath,outboxIdState,
- OUTBOX_MAX_ATTEMPTS} from '../plugins/connector-wechat/store.mjs';
+
+const {queueOutbox,drainOutbox,saveOwner,outboxPath,outboxFailedPath,outboxIdState,
+ OUTBOX_MAX_ATTEMPTS}=await import('../plugins/connector-wechat/store.mjs');
 
 const home=mkdtempSync(join(tmpdir(),'shen-b6a-'));
 console.log(`临时 SHEN_HOME：${home}`);

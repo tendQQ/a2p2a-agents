@@ -1,13 +1,15 @@
+import './host-peer-test-setup.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {mkdtempSync,mkdirSync,readFileSync,existsSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
-import {
+
+const {
  startWechatChannel,saveWechat,loadWechat,CHUNK,ERR_EXPIRY,STOP_WORDS,
  queueOutbox,drainOutbox,getOwner,saveOwner,requestStop,clearStop,isStopRequested,
  loadSync,wechatDir,
-} from '../plugins/connector-wechat/protocol.mjs';
+}=await import('../plugins/connector-wechat/protocol.mjs');
 
 // ── 安全绳：整个测试只准在临时目录里操作 ────────────────────────────────────
 const originalHome=process.env.HOME||process.env.USERPROFILE||'';

@@ -14,10 +14,11 @@ try{
  if(!file(`${kernel}/package.json`))throw Error(`缺少内核入口 ${kernel}/package.json`);
  // The release builder's explicit DSH roots. A checkout's node_modules never satisfy these.
  for(const name of ['cordis','dsh-attachment-local','dsh-compaction-basic','dsh-launch-environment','dsh-llm',
-  'dsh-llm-pi-ai','dsh-mcp-client','dsh-session-persistence-jsonl','dsh-system-prompt','dsh-tool-web','dsh-web','dsh-web-fetch-http']){
-  const dependency=join(kernel,'node_modules','@deepseek-ai',name,'package.json');
+  'dsh-llm-pi-ai','dsh-session-persistence-jsonl','dsh-system-prompt','dsh-tool-web','dsh-web','dsh-web-fetch-http']){
+  const dependency=join('src/kernel',name,'package.json');
   if(!file(dependency))throw Error(`缺少随包依赖 ${dependency}`);
  }
+ if(!file('src/kernel/entries.json')||directory(join(kernel,'node_modules','@deepseek-ai')))throw Error('Kernel layout is not fully inlined');
  const declared=Object.keys({...pkg.dependencies,...pkg.optionalDependencies});
  const bundle=pkg.bundledDependencies??pkg.bundleDependencies;
  const bundled=new Set(bundle===true?declared:Array.isArray(bundle)?bundle:[]);

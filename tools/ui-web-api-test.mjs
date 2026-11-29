@@ -27,7 +27,7 @@ const source=readFileSync(join(root,'plugins/ui-web/index.mjs'),'utf8');
 const keys=Object.keys(copy.en).sort();
 const holes=text=>[...text.matchAll(/\{\{\w+\}\}/g)].map(m=>m[0]).sort();
 assert.deepEqual(Object.keys(copy['zh-CN']).sort(),keys);
-assert.deepEqual([...new Set([...source.matchAll(/t\('(plugin\.ui-web\.[^']+)'/g)].map(m=>m[1]))].sort(),keys);
+assert.deepEqual([...new Set([...source.matchAll(/['"](plugin\.ui-web\.[^'"]+)['"]/g)].map(m=>m[1]))].sort(),keys);
 for(const key of keys)assert.deepEqual(holes(copy.en[key]),holes(copy['zh-CN'][key]),key);
 const implemented=[...source.matchAll(/request\.method==='(GET|POST)'&&([^\n{]+)/g)]
  .flatMap(([,method,condition])=>[...condition.matchAll(/path==='([^']+)'/g)].map(([,path])=>[method,path]));
@@ -40,8 +40,8 @@ function request(path,options={}){
 }
 try{
  await host.start();
- assert.equal(host.state('ui-web'),'disabled');
- assert.equal(host.uis().length,0);
+ assert.equal(host.state('ui-web'),'ready');
+ assert.equal(host.uis().length,1);
  setPluginState(home,'ui-web',{enabled:true,config:{port,host:'0.0.0.0'}});
  await host.reload('ui-web');
  assert.notEqual(host.state('ui-web'),'ready');
@@ -65,7 +65,10 @@ try{
  assert.equal(page.status,200);
  assert.match(page.headers.get('content-type'),/^text\/html/);
  const html=await page.text();
- assert.doesNotMatch(html,/<(?:script|link|img|iframe|form|input|button)\b|\b(?:src|href)\s*=/i);
+ assert.match(html,/<form[^>]*id="compose"/);
+ assert.match(html,/<script>/);
+ assert.doesNotMatch(html,/<(?:script|iframe)\b[^>]*\bsrc\s*=|<(?:link|img)\b[^>]*\b(?:src|href)\s*=\s*["'](?:https?:)?\/\//i);
+ assert.match(page.headers.get('content-security-policy'),/frame-ancestors 'none'/);
  assert(!html.includes(endpoint.token));
  assert.match(renderPage({title:'<tag>'}),/<title>&lt;tag&gt;<\/title>/);
  assert.equal(await (await request('/index.html',{headers})).text(),html);
@@ -104,5 +107,5 @@ try{
  assert.equal((await request('/no-such-path',{headers})).status,404);
  await host.stopAll();
  await assert.rejects(request('/state',{headers}));
- console.log('PASS: opt-in, loopback only, authentication, static assets, SSE, submit, cancel, shutdown');
+ console.log('PASS: default on, loopback only, authentication, static assets, SSE, submit, cancel, shutdown');
 }finally{await host.stopAll();}

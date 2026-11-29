@@ -1,6 +1,6 @@
 # 配置参考
 
-本页按叶键列出 [`src/config.mjs`](../src/config.mjs) 的默认值，并注明访客等特殊路径。`config.json` 位于数据目录中；环境变量优先级和旧目录回退规则见 [README：数据目录](../README.md#数据目录)。
+本页按叶键列出 [`src/config.mjs`](../src/config.mjs) 的默认值，并注明访客等特殊路径。`config.json` 位于数据目录中；环境变量优先级和旧目录回退规则见 [迁移指南](MIGRATION.md)。
 
 - 查看：`a2p2a config list`。设置/撤销：`a2p2a config set <键> <值>` / `a2p2a config unset <键>`。也可编辑 `config.json`；点号表示嵌套，不是 JSON 中的平面键名。例如 `{"processPlugins":{"readyTimeoutMs":5000}}`。
 - 注册键的优先级：**环境变量 > `config.json` > `plugins.json` 的插件设置（仅插件项）> 默认值**。进程插件在同一层里先找插件专属键，再找全局键；因此全局环境变量也能覆盖文件里的插件专属键。`A2P2A_HOME` 只选数据目录，注册键没有对应的 `A2P2A_*` 别名。
@@ -126,7 +126,7 @@
 | `baseURL` | 字符串（URL） | `https://api.deepseek.com/v1` | 无 | 重启/下次初始化模型登记表 | 旧模型入口/初始化默认地址；注册模型已存在时请改 `models.json` 对应项，改此处不会改现有模型端点。 |
 | `model` | 字符串 | `deepseek-flash` | 无 | 重启/下次初始化模型登记表 | 初始化时的旧默认模型名；已有模型登记时使用登记表。 |
 | `sessionId` | 字符串 | `shen-main` | 无 | 重启 | 前端会话 ID；改名会载入不同会话，不是重命名已有记录。访客未配置时用 `shen-friend-main`。 |
-| `language` | 字符串 | `zh-CN`（仅旧配置默认） | `SHEN_LANG`（实际界面语言入口，不是此 JSON 字段的覆盖） | 环境变量重启；JSON 不接线 | `config list` 仍显示旧字段，但当前 i18n 不读它；用 `SHEN_LANG=zh-CN` 或 `SHEN_LANG=en`，未设时按系统/环境语言探测。 |
+| `language` | `zh-CN`（亦可用 `zh`）或 `en` | 系统区域，最后回退 `en` | `SHEN_LANG`（启动时优先） | `/lang` 或 `/config set language` 即时切换 | 写入 `config.json`；`SHEN_LANG` 不阻止本次运行手动切换，但下次启动仍优先。 |
 | `modelTimeouts.streamIdleTimeoutMs` | 毫秒数（正数） | `120000` | 无 | 重启/重建模型提供器 | 正常模型流的首块/块间空闲上限；太小会误杀有效慢流，调大则断流要等更久。`models.json` 的单模型设置可覆盖。 |
 | `modelTimeouts.timeoutMs` | 毫秒数（正数） | `600000` | 无 | 重启/重建模型提供器 | 正常模型单次请求的超时；缩短会更早结束慢请求，调大让请求可等待更久。`models.json` 的单模型设置可覆盖。 |
 | `outputViaTool` | 布尔 | `true` | 无 | 立即（下次判定；已组装的提示不保证刷新） | 仅 `false` 关闭要求结构化发送的提示规则，并恢复正文自动转发路径；已发消息不受影响。 |

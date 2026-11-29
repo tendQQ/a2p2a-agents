@@ -26,9 +26,9 @@ const vendor=process.env.SHEN_TEST_DESKTOP_VENDOR;
 if(!vendor){
  const worker=readFileSync(join(import.meta.dirname,'../plugins/desktop-win/worker.ps1'),'utf8');
  const type=worker.split('\n').find(line=>line.includes("@{name='desktop_type';description="));
- const focusHint='An explicit HWND must already be foreground.';
- assert.ok(type?.includes(focusHint),'Shipped desktop_type description must keep the focus hint');
- assert.ok(!prompt.toLowerCase().includes(focusHint.toLowerCase()),'Focus hint must not bloat the shared prompt');
+ const focusHint=/explicit HWND must (?:already )?be foreground/i;
+ assert.match(type||'',focusHint,'Shipped desktop_type description must keep the focus hint');
+ assert.doesNotMatch(prompt,focusHint,'Focus hint must not bloat the shared prompt');
  console.log('PASS: shipped desktop-win keeps the focus hint in the tool description; legacy vendor hints require SHEN_TEST_DESKTOP_VENDOR.');
  process.exit(0);
 }

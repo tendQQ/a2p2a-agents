@@ -1,8 +1,10 @@
+import './host-peer-test-setup.mjs';
 import assert from 'node:assert/strict';
 import {mkdtempSync,writeFileSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {queueOutbox,outboxStats,outboxReport,drainOutbox,outboxPath} from '../plugins/connector-wechat/store.mjs';
+
+const {queueOutbox,outboxStats,outboxReport,drainOutbox,outboxPath}=await import('../plugins/connector-wechat/store.mjs');
 
 /**
  * 回归：outbox 发不出去时**刷屏**，而且**看不出积了多少**。

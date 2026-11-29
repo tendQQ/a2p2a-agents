@@ -1,7 +1,9 @@
+import './host-peer-test-setup.mjs';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {createServer} from 'node:http';
-import {openUrl} from '../plugins/connector-wechat/protocol.mjs';
+
+const {openUrl}=await import('../plugins/connector-wechat/protocol.mjs');
 import {childEnv} from './_test-env.mjs';
 
 const saved=process.env.SHEN_NO_BROWSER;

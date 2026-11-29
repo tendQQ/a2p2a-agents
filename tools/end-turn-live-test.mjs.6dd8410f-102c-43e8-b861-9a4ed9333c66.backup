@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';import {createServer} from 'node:http';import fs from 'node:fs';import {pathToFileURL} from 'node:url';
+import {fileURLToPath} from 'node:url';import {dirname,join} from 'node:path';
+const root=join(dirname(fileURLToPath(import.meta.url)),'..');
+process.env.SHEN_DSH_ANCHOR=root+'/node_modules/@deepseek-ai/dsh/package.json';process.env.SHEN_API_KEY='mock';
+const home=fs.mkdtempSync((await import('node:path')).join((await import('node:os')).tmpdir(),'shen-r21-probe-'));process.env.SHEN_HOME=home;console.log('SHEN_HOME='+home+'\nDB='+home+'/brain/knowledge.db');
+const {createKernel}=await import(pathToFileURL(root+'/src/runtime.mjs'));
+const {endTurnTools}=await import(pathToFileURL(root+'/src/send-tool.mjs'));
+for(const withMessage of [false,true]){
+let requests=0,calls=0;const deliveries=[];
+const server=createServer(async(req,res)=>{for await(const c of req){}requests++;res.writeHead(200,{'content-type':'text/event-stream'});const send=x=>res.write('data: '+JSON.stringify({id:'mock',choices:[{index:0,...x}]})+'\n\n');if(requests===1){send({delta:{role:'assistant',tool_calls:[{index:0,id:'end',type:'function',function:{name:'end_turn',arguments:JSON.stringify(withMessage?{channel:'telephone',text:'done'}:{})}}]},finish_reason:null});send({delta:{},finish_reason:'tool_calls'});}else{send({delta:{role:'assistant',content:'unexpected second request'},finish_reason:null});send({delta:{},finish_reason:'stop'});}res.end('data: [DONE]\n\n');});await new Promise(r=>server.listen(0,'127.0.0.1',r));
+let kernel;try{kernel=await createKernel({model:'mock',baseURL:`http://127.0.0.1:${server.address().port}/v1`,home,onEvent:e=>{if(e.type==='error')console.log(e);}});await kernel.createAgent({sessionId:'r21-probe-'+withMessage,cwd:home,tools:endTurnTools({channels:()=>[{id:'telephone',send:async x=>{deliveries.push(x);calls++;return {ok:true,queued:false};}}]})});const outcome=await kernel.submit('r21-probe-'+withMessage,'end');console.log(JSON.stringify({withMessage,requests,deliveries:deliveries.length,outcome}));assert.equal(deliveries.length,withMessage?1:0);assert.equal(requests,1);console.log('PASS actual end_turn: '+(withMessage?'message, one delivery':'silent, zero delivery')+', HTTP requests=1');}finally{await kernel?.close();await new Promise(r=>server.close(r));}
+
+}

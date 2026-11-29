@@ -48,7 +48,7 @@ try{
  assert.equal(loadRegistry(homeA).frontend,'current');
  assert.equal(listModels(homeA).items.length,2);
 
- const runA=await shen(homeA,[],`${fakeURL}\nm-current\nsk-now-set-12345678\n/exit\n`);
+ const runA=await shen(homeA,[],`s\ns\n${fakeURL}\nm-current\nsk-now-set-12345678\ns\ns\n/exit\n`);
  assert.equal(runA.code,0,`${runA.err}\n${runA.out}`);
  assert.match(runA.out,/还没有可用的密钥|第一次使用/,'当前模型没密钥时引导必须出现');
  assert.match(runA.out,/API Key/);
@@ -58,7 +58,7 @@ try{
  assert.equal(afterA.frontend,'current','不该把前端模型改掉');
 
  // ② shen setup：已经配好了也能重跑引导
- const runB=await shen(homeA,['setup'],`${fakeURL}\nm-current-v2\nsk-replaced-87654321\n`);
+ const runB=await shen(homeA,['setup'],`s\ns\n${fakeURL}\nm-current-v2\nsk-replaced-87654321\n`);
  assert.equal(runB.code,0,`${runB.err}\n${runB.out}`);
  assert.match(runB.out,/重新配置当前模型|接口地址/,'setup 必须真的重跑引导');
  assert.equal(listModels(homeA).items.find(item=>item.id==='current').model,'m-current-v2','setup 必须真的改掉模型名');
@@ -71,7 +71,7 @@ try{
 
  // ④ 全空时仍然是完整的第一次引导
  const homeB=mkdtempSync(join(tmpdir(),'shen-onb-b-'));
- const runD=await shen(homeB,[],`${fakeURL}\nfresh-model\nsk-fresh-12345678\n/exit\n`);
+ const runD=await shen(homeB,[],`s\ns\n${fakeURL}\nfresh-model\nsk-fresh-12345678\ns\ns\n/exit\n`);
  assert.equal(runD.code,0,runD.err);
  assert.match(runD.out,/第一次使用/);
  assert.match(runD.out,/先这样用/);

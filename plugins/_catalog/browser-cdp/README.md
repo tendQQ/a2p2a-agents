@@ -32,3 +32,11 @@ browser_cdp({action:'close'})
 - `close` 调用 `Browser.close`，成功必须确认 CDP HTTP 端点消失；关闭整个已核验的独立实例。插件 reload/dispose 只释放自身连接，不关闭浏览器。
 
 `node plugins/browser-cdp/test.mjs` 是真实浏览器验收，临时 SHEN_HOME、独立 profile、本地 HTTP 页；同时抓模型 HTTP 请求校验 schema。已接入 `npm test`，不需要下载依赖，使用本机 Chrome/Edge。测试只会关闭自己启动的实例；profile 与日志留作证据。
+
+## Host, installation and license
+
+This official plugin runs inside **a2p2a-agents 0.1.1** (plugin API v1), not as a standalone program. Its runtime dependencies and host helpers are supplied by a2p2a-agents; this package does not declare or install npm dependencies. Unpack the npm tarball and place its `package/` contents under `<a2p2a-agents>/plugins/browser-cdp/`, not under `node_modules` or `_catalog`. If the host already ships the plugin, do not install a duplicate or overwrite the built-in copy; use a test host copy for upgrades. Host-relative imports require that directory layout. The primary release's catalog plugins can also be installed with `a2p2a plugin install <id>`.
+
+The plugin-owned code is BSD-3-Clause; see [LICENSE](LICENSE). Host code retains its own license, and third-party components retain their respective licenses (see the host's `THIRD-PARTY-LICENSES.md`).
+
+依赖和宿主工具由 a2p2a-agents 主包提供；本插件不能脱离宿主运行，不单独安装 npm 依赖。自有插件代码为 BSD-3-Clause；主程序及第三方组件按各自许可分发。

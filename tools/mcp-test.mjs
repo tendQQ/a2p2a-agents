@@ -45,7 +45,7 @@ process.env.SHEN_API_KEY='mock';
 
 try{
  const names=kernel.ctx.get('tools').schemas().map(s=>s.name);
- assert.ok(names.includes('mcp__fake__echo'),`MCP 工具没有注册：${names.filter(n=>n.startsWith('mcp__')).join(',')||'(无)'}`);
+ assert.ok(names.includes('fake_echo'),`MCP 工具没有注册：${names.filter(n=>n.startsWith('fake_')).join(',')||'(无)'}`);
  assert.ok(warnings.some(w=>/已连接 MCP/.test(w)),'应当报告 MCP 已连接');
  console.log('shen mcp test: OK');
 }finally{

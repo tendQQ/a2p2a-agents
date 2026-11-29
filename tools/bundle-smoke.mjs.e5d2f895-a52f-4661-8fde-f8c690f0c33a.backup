@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {existsSync,readFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {childEnv} from './_test-env.mjs';
+
+/**
+ * 打包**必须验证**：只报大小不算数。
+ * 直接跑 dist 里的 CLI，确认它真的能起来（--version / --help），
+ * 并且**没有混进我们明确不要的东西**（182 MB 的 LibreOffice 引擎、网页 UI、语音引擎）。
+ */
+const dist=join(process.cwd(),'dist');
+assert.ok(existsSync(dist),'先跑 node tools/bundle.mjs 生成 dist/');
+const cli=join(dist,'bin','shen.mjs');
+assert.ok(existsSync(cli),`dist 里要有入口：${cli}`);
+
+const run=args=>execFileSync(process.execPath,[cli,...args],{encoding:'utf8',timeout:120000,env:childEnv({NO_COLOR:'1',SHEN_HOME:join(dist,'.smoke-home')})});
+
+const version=run(['--version']).trim();
+assert.ok(version.length>0,'--version 要有输出');
+console.log(`  dist 能跑：--version → ${version}`);
+
+const help=run(['--help']);
+assert.ok(help.length>50,'--help 要有内容');
+assert.match(help,/用法|命令|usage/i,'--help 要像人话');
+console.log(`  --help 正常（${help.length} 字）`);
+
+// 关键：我们**明确不加载**的大件不许混进来
+const forbidden=['libreoffice-kit-win32-x64','dsh-web-frontend','dsh-client-ui-conversation','dsh-client-ui-sidebar-documentpreview','sherpa-onnx-win-x64','node-pty','@img/sharp-win32-x64'];
+const present=forbidden.filter(name=>existsSync(join(dist,'node_modules',name)));
+assert.deepEqual(present,[],`dist 里不该有这些（它们我们不加载）：${present.join('、')}`);
+console.log(`  没混进无用的大包（查了 ${forbidden.length} 个）✔`);
+
+// 该带的在
+for(const name of ['src/builtin-skills/map.md','src/builtin-tools.mjs','src/frontend-tools.mjs']){
+ assert.ok(existsSync(join(dist,...name.split('/'))),`dist 里少了：${name}`);
+}
+assert.ok(!existsSync(join(dist,'vendor','desktop-touch-mcp')),'桌面 MCP 不随包分发');
+// 校验分发的工具运行时依赖。
+for(const name of ['fflate']){
+ assert.ok(existsSync(join(dist,'node_modules',name)),`办公依赖 ${name} 必须打进去`);
+}
+console.log('  核心文件和内置技能齐 ✔');
+
+// 入口不许引用 dist 里没有的东西：跑一次真实的 turn 太重，这里用 --help 已覆盖解析链
+const meta=JSON.parse(readFileSync(join(dist,'package.json'),'utf8'));
+assert.ok(meta.dependencies&&Object.keys(meta.dependencies).length>=1,'dist 的 package.json 要写明依赖');
+console.log(`  dist/package.json 依赖：${Object.keys(meta.dependencies).join('、')}`);
+
+// 顺带报一下"还在但可能能再砍"的：provider SDK 是 LLM 层按需加载的，先留着
+const optional=[];
+for(const name of ['@google/genai','@anthropic-ai/sdk','openai','@opentelemetry/semantic-conventions']){
+ if(existsSync(join(dist,'node_modules',name)))optional.push(name);
+}
+if(optional.length)console.log(`  仍在包里（LLM 层 provider SDK，可按需再砍）：${optional.join('、')}`);
+console.log('shen bundle tests: OK（dist 真能跑，且没混进无用大包）');

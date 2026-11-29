@@ -1,4 +1,4 @@
-import {configDefaults,resolvePluginSettings} from '../../src/config.mjs';
+import {configDefaults,resolvePluginSettings} from 'a2p2a-agents/host';
 import {t} from './translate.mjs';
 import {request as httpRequest} from 'node:http';
 import {request as httpsRequest} from 'node:https';
@@ -6,7 +6,8 @@ import {chmodSync,existsSync} from 'node:fs';
 import {join,basename,resolve} from 'node:path';
 import {randomBytes} from 'node:crypto';
 import {spawn} from 'node:child_process';
-import {readJson,atomicJson} from '../../src/storage.mjs';
+import {setTimeout as delay} from 'node:timers/promises';
+import {readJson,atomicJson} from 'a2p2a-agents/host';
 import {readMediaItem,downloadMedia,saveIncomingMedia,ITEM_TEXT,
  uploadMedia,mediaItem,UPLOAD_IMAGE,UPLOAD_FILE} from './media.mjs';
 import {
@@ -16,7 +17,7 @@ import {
  loadChannelHealth,saveChannelHealth,recordReadError,channelHealthPath,readErrorsPath,
 } from './store.mjs';
 // C3：长轮询主循环的骨架（游标 / 幂等 id / 每条独立失败 / 失败分级 / 一天判死）
-import {createChannelSkeleton,classifyReadFailure,FAIL_ESCALATE_AFTER,DEAD_AFTER_MS} from '../../src/channel-kit.mjs';
+import {createChannelSkeleton,classifyReadFailure,FAIL_ESCALATE_AFTER,DEAD_AFTER_MS} from 'a2p2a-agents/host';
 
 // 落盘层的口子在这里一并转出去，接线时只 import 这一个文件就够
 export {loadSync,saveSync,getOwner,saveOwner,queueOutbox,drainOutbox,requestStop,clearStop,isStopRequested,wechatDir,STOP_WORDS,outboxStats,outboxReport,clearWechatState,outboxIdState};
@@ -92,11 +93,11 @@ export function hasWechat(home){return Boolean(loadWechat(home));}
  * getconfig 不消费消息，所以可以放心拿来探活；带上 ilink_user_id 时 ret=0 才算真的通。
  * 返回 {ok, expired, verified, reason}。
  */
-export async function probeLogin({token,baseURL=ILINK_BASE,insecure=false,userId='',timeoutMs=12_000}={}){
+export async function probeLogin({token,baseURL=ILINK_BASE,insecure=false,userId='',timeoutMs=12_000,signal}={}){
  if(!token)return {ok:false,expired:false,verified:false,reason:t('plugin.connector-wechat.wechat.probe-login.no-token-signed')};
  try{
   const body=userId?{ilink_user_id:userId}:{};
-  const res=await httpJson(`${String(baseURL).replace(/\/$/,'')}/${EP.GET_CONFIG}`,{body,token,timeoutMs,insecure});
+  const res=await httpJson(`${String(baseURL).replace(/\/$/,'')}/${EP.GET_CONFIG}`,{body,token,timeoutMs,insecure,signal:signal?AbortSignal.any([signal,AbortSignal.timeout(timeoutMs)]):undefined});
   const code=Number(res?.errcode??res?.ret??0);
   if(code===0)return {ok:true,expired:false,verified:true,reason:''};
   if(code===ERR_EXPIRY)return {ok:false,expired:true,verified:true,reason:t('plugin.connector-wechat.wechat.probe-login.login-expired-errcode-code', {code: `${code}`, arg2: `${res?.errmsg?` ${res.errmsg}`:''}`})};
@@ -137,7 +138,7 @@ function headers(token){
 function clientId(){return String((randomBytes(4).readUInt32BE(0)&0x7FFFFFFF)|0x40000000);}
 
 /** 用显式 https/http 请求，而不是 fetch：需要按需关闭证书校验与自定义超时。 */
-export function httpJson(url,{method='POST',body,token,timeoutMs=defaults.apiTimeoutMs,insecure=false}={}){
+export function httpJson(url,{method='POST',body,token,timeoutMs=defaults.apiTimeoutMs,insecure=false,signal}={}){
  const target=new URL(url);
  const transport=target.protocol==='http:'?httpRequest:httpsRequest;
  return new Promise((resolve,reject)=>{
@@ -147,7 +148,7 @@ export function httpJson(url,{method='POST',body,token,timeoutMs=defaults.apiTim
    path:target.pathname+target.search,method,
    headers:{...headers(token),...(payload?{'Content-Length':payload.length}:{})},
    rejectUnauthorized:!insecure,
-   timeout:timeoutMs,
+   timeout:timeoutMs,signal,
   },response=>{
    let text='';response.setEncoding('utf8');
    response.on('data',chunk=>{text+=chunk;});
@@ -174,8 +175,8 @@ export function httpJson(url,{method='POST',body,token,timeoutMs=defaults.apiTim
  });
 }
 
-export async function fetchQrCode(baseURL=ILINK_BASE,{insecure=false}={}){
- return httpJson(`${baseURL.replace(/\/$/,'')}/${EP.QR}?bot_type=3`,{method:'GET',timeoutMs:20_000,insecure});
+export async function fetchQrCode(baseURL=ILINK_BASE,{insecure=false,signal}={}){
+ return httpJson(`${baseURL.replace(/\/$/,'')}/${EP.QR}?bot_type=3`,{method:'GET',timeoutMs:20_000,insecure,signal});
 }
 /**
  * 二维码状态的**长轮询**超时。
@@ -184,19 +185,19 @@ export async function fetchQrCode(baseURL=ILINK_BASE,{insecure=false}={}){
  *   而且永远等不到扫码确认 —— 用户重新扫码也登不上去。必须比服务端的长轮询更长。
  */
 const QR_POLL_TIMEOUT_MS=Number(process.env.SHEN_QR_POLL_TIMEOUT_MS)||40_000;
-export async function qrStatus(baseURL,qrId,{insecure=false,timeoutMs=QR_POLL_TIMEOUT_MS}={}){
- return httpJson(`${baseURL.replace(/\/$/,'')}/${EP.QR_STATUS}?qrcode=${encodeURIComponent(qrId)}`,{method:'GET',timeoutMs,insecure});
+export async function qrStatus(baseURL,qrId,{insecure=false,timeoutMs=QR_POLL_TIMEOUT_MS,signal}={}){
+ return httpJson(`${baseURL.replace(/\/$/,'')}/${EP.QR_STATUS}?qrcode=${encodeURIComponent(qrId)}`,{method:'GET',timeoutMs,insecure,signal});
 }
 
 /** 下载二进制（二维码图片）。 */
-export function httpBinary(url,{timeoutMs=20000,insecure=false,headers:extraHeaders={}}={}){
+export function httpBinary(url,{timeoutMs=20000,insecure=false,headers:extraHeaders={},signal}={}){
  const target=new URL(url);
  const transport=target.protocol==='http:'?httpRequest:httpsRequest;
  return new Promise((resolve,reject)=>{
   const req=transport({
    protocol:target.protocol,hostname:target.hostname,port:target.port||undefined,
    path:target.pathname+target.search,method:'GET',
-   headers:{'User-Agent':'shen',...extraHeaders},rejectUnauthorized:!insecure,timeout:timeoutMs,
+   headers:{'User-Agent':'shen',...extraHeaders},rejectUnauthorized:!insecure,timeout:timeoutMs,signal,
   },response=>{
    const chunks=[];
    response.on('data',chunk=>chunks.push(chunk));
@@ -219,7 +220,7 @@ export function httpBinary(url,{timeoutMs=20000,insecure=false,headers:extraHead
  *      这时返回 false，由调用方把地址交给用户自己粘（我们**不写文件**）。
  */
 // SHEN_NO_BROWSER=1 禁止所有系统打开；失败仍返回 false，地址/原因由 onFailure 交回调用方。
-export async function openUrl(url,{spawnFn=spawn,onFailure=()=>{}}={}){
+export async function openUrl(url,{spawnFn=spawn,onFailure=()=>{},signal}={}){
  const original=String(url||'');
  const target=original.trim();
  const fail=reason=>{onFailure({url:original,reason});return false;};
@@ -229,7 +230,8 @@ export async function openUrl(url,{spawnFn=spawn,onFailure=()=>{}}={}){
  if(/^https?:/i.test(target)){
   try{
    // GET 跟随重定向；总时限覆盖 DNS/连接/响应头，拿到头就取消正文，避免下载整个页面。
-   const response=await fetch(target,{method:'GET',signal:AbortSignal.timeout(3000)});
+   const timeout=AbortSignal.timeout(3000);
+   const response=await fetch(target,{method:'GET',signal:signal?AbortSignal.any([signal,timeout]):timeout});
    await response.body?.cancel();
    if(!response.ok)return fail(t('plugin.connector-wechat.wechat.open-url.url-check-failed-http', {arg1: `${response.status}`}));
   }catch(error){
@@ -239,6 +241,7 @@ export async function openUrl(url,{spawnFn=spawn,onFailure=()=>{}}={}){
   }
  }
  try{
+  signal?.throwIfAborted();
   const command=process.platform==='win32'?'explorer.exe':process.platform==='darwin'?'open':'xdg-open';
   const child=spawnFn(command,[target],{detached:true,stdio:'ignore',...(process.platform==='win32'?{windowsHide:true}:{})});
   await new Promise((resolve,reject)=>{child.once('error',reject);child.once('spawn',resolve);});
@@ -297,7 +300,7 @@ function describeBadPayload({status,body,contentType}={}){
  *   · 一段 <svg> 文本         → 包成 data:image/svg+xml;base64,…
  *   · 其它                    → url 为空，把原始值截一段回来让人排查
  */
-export async function resolveQrTarget(home,{qrImage,insecure=false}={}){
+export async function resolveQrTarget(home,{qrImage,insecure=false,signal}={}){
  void home;
  const raw=String(qrImage||'').trim();
  if(!raw)return {url:'',kind:'empty',note:t('plugin.connector-wechat.wechat.resolve-qr-target.server-did-provide-qr')};
@@ -320,7 +323,7 @@ export async function resolveQrTarget(home,{qrImage,insecure=false}={}){
   try{
    // 带上 iLink 的 App 头：图片可能由同一套接口托管，缺 App-Id 时会给 200 + 一段 JSON 错误
    const {Authorization:_drop,...appHeaders}=headers();
-   const result=await httpBinary(raw,{insecure,headers:appHeaders});
+   const result=await httpBinary(raw,{insecure,headers:appHeaders,signal});
    const ok=result.status>=200&&result.status<300;
    const magic=ok?imageMagic(result.body):'';
    if(magic)return {url:raw,kind:'image'};
@@ -355,17 +358,30 @@ export async function resolveQrTarget(home,{qrImage,insecure=false}={}){
  * 这里在源头上只留一个；后来者拿到的是同一个 Promise（也能拿到结果）。
  */
 const loginInFlight=new Map();
-export async function loginWechat(home,{onEvent=()=>{},insecure=false,timeoutMs,initialOnly=false}={}){
+// A new caller may stop waiting without cancelling a login owned by another caller.
+async function waitForLogin(run,signal){
+ if(!signal)return run;
+ signal.throwIfAborted();
+ let onAbort;
+ const aborted=new Promise((_,reject)=>{
+  onAbort=()=>reject(signal.reason);
+  signal.addEventListener('abort',onAbort,{once:true});
+ });
+ try{return await Promise.race([run,aborted]);}
+ finally{signal.removeEventListener('abort',onAbort);}
+}
+export async function loginWechat(home,{onEvent=()=>{},insecure=false,timeoutMs,initialOnly=false,signal}={}){
+ signal?.throwIfAborted();
  timeoutMs??=resolvePluginSettings({home,id:'connector-wechat'}).loginTimeoutMs;
  const key=resolve(home);
  const active=loginInFlight.get(key);
  if(active){
-  if(active.initialOnly===initialOnly)return active.run;
-  await active.run.catch(()=>{});
-  return loginWechat(home,{onEvent,insecure,timeoutMs,initialOnly});
+  if(active.initialOnly===initialOnly)return waitForLogin(active.run,signal);
+  await waitForLogin(active.run.catch(()=>{}),signal);
+  return loginWechat(home,{onEvent,insecure,timeoutMs,initialOnly,signal});
  }
  if(initialOnly&&existsSync(wechatConfigPath(home)))return {alreadyConfigured:true};
- const run=loginOnce(home,{onEvent,insecure,timeoutMs,initialOnly}).finally(()=>loginInFlight.delete(key));
+ const run=loginOnce(home,{onEvent,insecure,timeoutMs,initialOnly,signal}).finally(()=>loginInFlight.delete(key));
  loginInFlight.set(key,{initialOnly,run});
  return run;
 }
@@ -380,9 +396,11 @@ export async function loginInitial(home,{insecure=false,onQr=()=>{},timeoutMs}={
 }
 
 /** 真正的登录流程：拿二维码 → 等扫码确认 → 保存配置。需要账号本人扫码，无法自动化。 */
-async function loginOnce(home,{onEvent=()=>{},insecure=false,timeoutMs,initialOnly=false}={}){
+async function loginOnce(home,{onEvent=()=>{},insecure=false,timeoutMs,initialOnly=false,signal}={}){
  let base=ILINK_BASE;
- const qr=await fetchQrCode(base,{insecure});
+ const qrSignal=signal?AbortSignal.any([signal,AbortSignal.timeout(20_000)]):undefined;
+ const qr=await fetchQrCode(base,{insecure,signal:qrSignal});
+ signal?.throwIfAborted();
  const qrId=String(qr?.qrcode||'');
  const qrImage=String(qr?.qrcode_img_content||'');
  if(!qrId||!qrImage)throw new Error(t('plugin.connector-wechat.wechat.login-once.could-get-qr-code', {arg1: `${JSON.stringify(qr).slice(0,200)}`}));
@@ -401,10 +419,11 @@ async function loginOnce(home,{onEvent=()=>{},insecure=false,timeoutMs,initialOn
   onEvent({type:'qr-error',message:text});
  };
  while(Date.now()<deadline){
-  await new Promise(r=>setTimeout(r,2000));
+  await delay(2000,undefined,{signal});
   let status;
-  try{status=await qrStatus(base,qrId,{insecure});}
+  try{status=await qrStatus(base,qrId,{insecure,signal});}
   catch(error){
+   signal?.throwIfAborted();
    const message=String(error?.message||error);
    // ★ 长轮询超时是**正常现象**（服务端没状态变化时会把请求挂约 30 秒）：
    //   这不是"iLink 报错"，安静地继续等下一轮就行。以前把它当错误报，屏幕上就刷
@@ -432,6 +451,7 @@ async function loginOnce(home,{onEvent=()=>{},insecure=false,timeoutMs,initialOn
   }
   if(state==='expired'){onEvent({type:'qr-expired'});return null;}
   if(state==='confirmed'){
+   signal?.throwIfAborted();
    const accountId=String(status?.ilink_bot_id||'');
    const token=String(status?.bot_token||'');
    const baseURL=String(status?.baseurl||base);

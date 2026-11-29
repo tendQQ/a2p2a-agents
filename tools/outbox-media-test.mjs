@@ -1,8 +1,10 @@
+import './host-peer-test-setup.mjs';
 import assert from 'node:assert/strict';
 import {mkdtempSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {queueOutbox,drainOutbox,saveOwner,outboxPath} from '../plugins/connector-wechat/store.mjs';
+
+const {queueOutbox,drainOutbox,saveOwner,outboxPath}=await import('../plugins/connector-wechat/store.mjs');
 
 /**
  * 回归：**媒体项必须能从队列里发出去**。

@@ -135,7 +135,7 @@ class TriggerUsageError extends Error{
  constructor(message,hint=''){super(message);this.name='TriggerUsageError';this.hint=hint;}
 }
 
-const EVERY_HINT=t('trigger-command.every-hint.use-every-every-every');
+const everyHint=()=>t('trigger-command.every-hint.use-every-every-every');
 
 /**
  * 把一句 `/trigger …` 解析成参数（**纯函数**：不读 DB、不写盘，能单独测）。
@@ -164,24 +164,24 @@ export function parseTriggerArgs(text){
   let spec='',cursor=0,eventName='';
   if(kind==='every'){
    const raw=words[3];
-   if(!raw)throw new TriggerUsageError(t('trigger-command.parse-trigger-args.every-needs-interval-such'),EVERY_HINT);
+   if(!raw)throw new TriggerUsageError(t('trigger-command.parse-trigger-args.every-needs-interval-such'),everyHint());
    // 允许用户连 "every" 一起写（引号包住时），也允许只写 30m
    spec=/^every\b/i.test(raw)?raw:`every ${raw}`;
    cursor=4;
   }else if(kind==='cron'){
    const first=words[3];
-   if(!first)throw new TriggerUsageError(t('trigger-command.parse-trigger-args.cron-needs-five-fields'),EVERY_HINT);
+   if(!first)throw new TriggerUsageError(t('trigger-command.parse-trigger-args.cron-needs-five-fields'),everyHint());
    // 引号包住的整段（"0 9 * * *"）一个词就够；没引号就往后吃满五段
    if(tokens[3]?.quoted||/\s/.test(first)){spec=first;cursor=4;}
    else{
     const parts=words.slice(3,8);
-    if(parts.length<5)throw new TriggerUsageError(t('trigger-command.parse-trigger-args.cron-needs-five-fields.2', {arg1: `${parts.length}`, arg2: `${parts.join(' ')}`}),EVERY_HINT);
+    if(parts.length<5)throw new TriggerUsageError(t('trigger-command.parse-trigger-args.cron-needs-five-fields.2', {arg1: `${parts.length}`, arg2: `${parts.join(' ')}`}),everyHint());
     spec=parts.join(' ');cursor=8;
     // ★ 没引号时 cron **固定往后吃五段**：少写一段就会把工作区也吃进来，
     //   所以这里立刻按 triggers.mjs 的真规则验一遍，并在报错里点明 ——
     //   否则人只看到"缺少工作区"，还以为自己没写工作区（踩过）。
     try{parseTriggerSpec(spec);}catch(error){
-     throw new TriggerUsageError(t('trigger-command.parse-trigger-args.arg1-without-quotes-cron', {arg1: `${error.message}`}),EVERY_HINT);
+     throw new TriggerUsageError(t('trigger-command.parse-trigger-args.arg1-without-quotes-cron', {arg1: `${error.message}`}),everyHint());
     }
    }
   }else{
@@ -310,7 +310,7 @@ export function runTriggerCommand({text,knowledge,emit}){
    try{
     parseTriggerSpec(parsed.spec);
    }catch(error){
-    write(`✖ ${error.message}\n\n  ${EVERY_HINT}\n`);
+    write(`✖ ${error.message}\n\n  ${everyHint()}\n`);
     return {ok:false,action:'add'};
    }
   }

@@ -1,7 +1,7 @@
-import {resolvePluginSettings,resolveCoreSettings} from '../../src/config.mjs';
-import {t} from '../../src/i18n.mjs';
-import {tool} from '../../src/tool-helper.mjs';
-import {fetchFollowing} from '../../src/web-tools.mjs';
+import {resolvePluginSettings,resolveCoreSettings} from 'a2p2a-agents/host';
+import {t} from 'a2p2a-agents/host';
+import {tool} from 'a2p2a-agents/host';
+import {fetchFollowing} from 'a2p2a-agents/host';
 
 /**
  * 默认搜索端点。

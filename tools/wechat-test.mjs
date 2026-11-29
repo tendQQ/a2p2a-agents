@@ -1,9 +1,11 @@
+import './host-peer-test-setup.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {startWechatChannel,saveWechat,loadWechat,httpJson,CHUNK,ERR_EXPIRY} from '../plugins/connector-wechat/protocol.mjs';
+
+const {startWechatChannel,saveWechat,loadWechat,httpJson,CHUNK,ERR_EXPIRY}=await import('../plugins/connector-wechat/protocol.mjs');
 
 const home=mkdtempSync(join(tmpdir(),'shen-wx-'));
 

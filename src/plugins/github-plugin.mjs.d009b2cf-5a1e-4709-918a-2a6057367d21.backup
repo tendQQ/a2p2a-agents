@@ -1,0 +1,65 @@
+import {createHash} from 'node:crypto';
+import {mkdir,writeFile} from 'node:fs/promises';
+import {dirname,join} from 'node:path';
+import {githubJson} from './github-json.mjs';
+import {safePath} from './remote-source.mjs';
+
+const maxFiles=500;
+const maxFileBytes=1024*1024;
+const maxTotalBytes=16*1024*1024;
+const sha=/^[a-f0-9]{40}$/;
+
+/** Snapshot pinned to the tree response's blob SHAs. No checkout hooks or package scripts. */
+export async function fetchOfficialPlugin(remote,staging,repo,signal){
+ const timeout=AbortSignal.timeout(20_000);
+ const deadline=signal?AbortSignal.any([signal,timeout]):timeout;
+ const base=`https://api.github.com/repos/${repo}/git`;
+ const request=async(path,maxBytes)=>{
+  const response=await githubJson(`${base}/${path}`,{signal:deadline,maxBytes});
+  if(response.status!==200)throw new Error(`api.github.com returned HTTP ${response.status}`);
+  return response.data;
+ };
+ try{
+  const {tree,truncated}=await request(`trees/${encodeURIComponent(remote.ref||'HEAD')}?recursive=1`);
+  if(truncated!==false||!Array.isArray(tree)||tree.length>maxFiles)throw new Error('Repository tree exceeds file limit');
+  const files=[],seen=new Set();
+  let total=0;
+  for(const entry of tree){
+   if(typeof entry?.path!=='string'||entry.path.length>240||!safePath(entry.path)||seen.has(entry.path.toLowerCase())||!sha.test(entry.sha??'')){
+    throw new Error('Repository contains an unsafe or duplicate path');
+   }
+   seen.add(entry.path.toLowerCase());
+   if(entry.type==='tree'&&entry.mode==='040000')continue;
+   if(entry.type!=='blob'||!['100644','100755'].includes(entry.mode)||!Number.isSafeInteger(entry.size)||entry.size<0||entry.size>maxFileBytes){
+    throw new Error('Repository contains an unsupported or oversized entry');
+   }
+   total+=entry.size;
+   if(total>maxTotalBytes)throw new Error('Repository exceeds download size limit');
+   files.push(entry);
+  }
+  if(!files.some(entry=>entry.path==='shen-plugin.json'))throw new Error('shen-plugin.json is missing');
+  const dir=join(staging,remote.id);
+  // Limit concurrent API requests. Wait for all in-flight writers before staging cleanup.
+  for(let i=0;i<files.length;i+=4){
+   const results=await Promise.allSettled(files.slice(i,i+4).map(async entry=>{
+    const blob=await request(`blobs/${entry.sha}`,maxFileBytes*2);
+    const content=blob?.encoding==='base64'&&typeof blob.content==='string'?blob.content.replace(/\r?\n/g,''):null;
+    if(content===null||content.length!==4*Math.ceil(entry.size/3))throw new Error('Invalid blob encoding');
+    const data=Buffer.from(content,'base64');
+    if(data.toString('base64')!==content)throw new Error('Invalid blob encoding');
+    const hash=createHash('sha1').update(`blob ${data.length}\0`).update(data).digest('hex');
+    if(data.length!==entry.size||hash!==entry.sha)throw new Error('Repository blob does not match its tree');
+    const target=join(dir,entry.path);
+    await mkdir(dirname(target),{recursive:true});
+    await writeFile(target,data,{flag:'wx',mode:entry.mode==='100755'?0o755:0o644});
+   }));
+   const failure=results.find(result=>result.status==='rejected');
+   if(failure)throw failure.reason;
+  }
+  return dir;
+ }catch(error){
+  if(timeout.aborted)throw new Error('GitHub download timed out after 20 seconds');
+  if(error?.message==='fetch failed')throw new Error(`api.github.com request failed (${error.cause?.code||'network error'})`);
+  throw error;
+ }
+}

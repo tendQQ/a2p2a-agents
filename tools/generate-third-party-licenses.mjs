@@ -30,8 +30,8 @@ function dir(p) {
 function filesFor(where, prefix = '') {
   const files = [];
   for (const e of dir(where)) {
-    if (e.isFile() && (prefix || legalName.test(e.name)) && !skip.test(e.name)) files.push(prefix + e.name);
-    if (e.isDirectory() && (prefix || legalDirs.test(e.name))) files.push(...filesFor(join(where,e.name), `${prefix}${e.name}/`));
+    if (e.isFile() && (legalName.test(e.name) || prefix.split('/').some(x=>legalDirs.test(x))) && !skip.test(e.name)) files.push(prefix + e.name);
+    if (e.isDirectory() && !['node_modules','.git'].includes(e.name)) files.push(...filesFor(join(where,e.name), `${prefix}${e.name}/`));
   }
   return files;
 }
@@ -60,18 +60,25 @@ function add(where, relative) {
   if (explicit && !explicit.split(/[\\/]/).includes('..') && !/^(?:[\\/]|[a-z]:)/i.test(explicit)) {
     if (statSync(join(where,explicit), {throwIfNoEntry:false})?.isFile()) files.add(explicit);
   }
+  // pako 1.0.11 puts the Zlib grant in a shipped source header, not in root LICENSE.
+  const zlib = p.name==='pako' && p.version==='1.0.11' ? 'lib/zlib/inflate.js' : null;
+  if(zlib) files.add(zlib);
   const refs = [];
   for (const file of [...files].sort(cmp)) {
     const bytes = readFileSync(join(where,file));
     let body;
     try { body = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes).replace(/\r\n/g,'\n'); }
     catch { auditErrors.push(`Non-UTF-8 legal file: ${relative}/${file}`); continue; }
+    if (file === zlib) {
+      body = /^((?:\/\/[^\n]*\n)+)/m.exec(body)?.[1];
+      if(!body?.includes('This notice may not be removed or altered from any source distribution.')) throw Error('Missing Zlib grant in '+relative+'/'+file);
+    }
     if (!body.trim() || body.includes('\0')) { auditErrors.push(`Unreadable legal file: ${relative}/${file}`); continue; }
     const id = createHash('sha256').update(body).digest('hex');
     if (!bodies.has(id)) bodies.set(id, { body, uses: [], bands: new Set() });
     bodies.get(id).uses.push(`${relative}/${file}`);
     bodies.get(id).bands.add(groupOf(license));
-    refs.push({id, file});
+    refs.push({id, file, path:`${relative}/${file}`});
   }
   const rootEntry = Object.hasOwn(rootPkg.dependencies ?? {}, p.name) || Object.hasOwn(rootPkg.optionalDependencies ?? {},p.name);
   entries.push({name:p.name, version:p.version, license, repository, relative, relation:rootEntry && relative.split('/node_modules/').length===1 ? (Object.hasOwn(rootPkg.optionalDependencies ?? {},p.name)?'Direct optional':'Direct') : 'Transitive', refs, missingText:!refs.some(r => /^(?:licen[sc]es?|unlicense|copying|copyright)(?:$|[./_ -])/i.test(r.file) || r.file === explicit)});
@@ -80,6 +87,20 @@ function add(where, relative) {
 const vendored = statSync(join(root,'vendor/kernel/package.json'), {throwIfNoEntry:false})?.isFile();
 const location = vendored ? 'vendor/kernel/node_modules' : 'node_modules';
 for (const dir of new Set([location, 'node_modules', 'plugins/media-studio/node_modules', 'plugins/media-studio/m1/node_modules'])) walk(join(root,dir),dir);
+for (const e of dir(join(root,'src/kernel'))) if (e.isDirectory()) add(join(root,'src/kernel',e.name),'src/kernel/'+e.name);
+// Link the platform split package to the copyright grant already carried by its
+// exact same-version parent (same author/repository, parent pins this binary).
+const koffi=entries.find(e=>e.relative===location+'/koffi');
+const koffiNative=entries.find(e=>e.relative===location+'/@koromix/koffi-win32-x64');
+if(koffi && koffiNative && koffi.version===koffiNative.version && koffi.license==='MIT' && koffiNative.license==='MIT') {
+  const k=readJSON(join(root,koffi.relative,'package.json'));
+  const n=readJSON(join(root,koffiNative.relative,'package.json'));
+  const grant=koffi.refs.find(r=>r.file==='LICENSE.txt');
+  if(grant && koffi.repository===koffiNative.repository && k.author?.name===n.author?.name && k.optionalDependencies?.[n.name]===n.version) {
+    koffiNative.refs.push({...grant, file:'koffi/LICENSE.txt (same-version parent)', shared:true});
+    koffiNative.missingText=false;
+  }
+}
 if (!entries.some(x => x.name === '@deepseek-ai/dsh-agent-loop')) throw Error('No DSH agent loop found for license inventory');
 if (auditErrors.length) throw Error(auditErrors.join('\n'));
 entries.sort((a,b)=>cmp(a.name,b.name)||cmp(a.version,b.version)||cmp(a.relative,b.relative));
@@ -108,8 +129,12 @@ const lines = [
   ...lgpl.map(row=>`- ${code(row.name+'@'+row.version)}: ${code(row.license)} (${code(row.relative)})`), '',
   '## Counts by declared license', '', '| License | Installed instances |', '| --- | ---: |',
   ...Object.entries(counts).sort(([a],[b])=>cmp(a,b)).map(([license,n])=>`| ${code(license)} | ${n} |`), '',
-  `## Inventory findings: ${missing.length} row(s) with missing license text or metadata`, '',
-  ...missing.map(row=>`- ${code(row.name+'@'+row.version)} (${code(row.relative)}): ${row.license==='UNSPECIFIED'?'No declared license. ':''}${row.missingText?'No recognized license/copyright file in the package root or license directory.':''}`), '',
+  '## Missing license texts (action required)', '',
+  'Package-level declarations with no attributable full text after the offline audit. A same-repository license or a README label alone is not treated as a package-specific notice. See the prebuild and license reconciliation sections for partial coverage and binary-specific gaps.', '',
+  '| Package | Version | Declared license | What is missing / action |', '| --- | --- | --- | --- |',
+  ...missing.filter(row=>row.license!=='UNSPECIFIED').map(row=>`| ${code(row.name)} | ${code(row.version)} | ${code(row.license)} | 本机没有可归属该包的完整正文，需人工补 / No attributable full text found locally; obtain the applicable upstream text and any required notices for this release. ${code(row.relative)} |`), '',
+  '## Undeclared licenses', '',
+  ...(missing.some(row=>row.license==='UNSPECIFIED') ? missing.filter(row=>row.license==='UNSPECIFIED').map(row=>`- ${code(row.name+'@'+row.version)} (${code(row.relative)}): check its README and upstream rights; contact the maintainer or remove if unresolved.`) : ['None in the scanned npm packages. If encountered later, check the README, contact the upstream maintainer, or exclude the package until rights are documented.']), '',
 ];
 for (const [band,rows] of groups) {
   lines.push(`## ${band} (${rows.length})`,'','| Package | Version | Declared license | Repository | Relation and installation path | License and notice texts |','| --- | --- | --- | --- | --- | --- |');

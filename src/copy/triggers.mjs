@@ -1,5 +1,6 @@
 export default {
   "zh-CN": {
+    "triggers.cron-fields.weekday": "周",
     "triggers.cron-fields.minute": "分",
     "triggers.cron-fields.hour": "时",
     "triggers.cron-fields.day": "日",
@@ -13,6 +14,7 @@ export default {
     "triggers.cron-fields.weekday": "周"
   },
   "en": {
+    "triggers.cron-fields.weekday": "weekday",
     "triggers.cron-fields.minute": "minute",
     "triggers.cron-fields.hour": "hour",
     "triggers.cron-fields.day": "day",

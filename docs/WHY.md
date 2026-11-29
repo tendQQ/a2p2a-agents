@@ -41,7 +41,7 @@
 
 ## 3. 为什么随包只带 5 个插件
 
-**决定**：只带 `connector-wechat`（默认开）、`web-search`、`desktop-win`、`driver-echo`、`ui-web`（后四个默认关）。
+**决定**：只带 `connector-wechat`、`web-search`、`desktop-win`、`driver-echo`、`ui-web`（均默认关）。
 
 **为什么**：
 - 用户口径：「我们自己用的所有插件都要加上，给别人的所有插件都要去掉，除了微信那几个」。
@@ -76,7 +76,7 @@
 
 **决定**：运行时在 PATH 里找 ffmpeg；找不到就返回 `ffmpeg not found; install it to enable video features`。
 
-**为什么**：ffmpeg-static 是 GPL-3.0，与本项目的 Prosperity 许可冲突；而且它是几十 MB 的二进制，只对视频功能有用，不该拖累所有人。
+**为什么**：随包分发 `ffmpeg-static` 须单独复核适用的 GPL-3.0 义务。它是几十 MB 的二进制，只对视频功能有用。
 
 **什么情况下该翻案**：如果改成"首次用到视频功能时自动下载"，需要重新审许可与下载源，不能直接塞回包。
 
@@ -102,11 +102,11 @@
 
 ---
 
-## 9. 为什么许可证是 Prosperity Public License 3.0.0
+## 9. 为什么本体采用 PolyForm Shield License 1.0.0
 
-**决定**：非商业免费；商业使用有 30 天试用，之后需要授权。
+**决定**：本体采用 [PolyForm Shield License 1.0.0](../LICENSE)。包括商用在内的许可用途均可，竞争产品的判断以许可原文为准。九个官方插件可按各自的 BSD-3-Clause 条款自由使用和再分发。
 
-**为什么**：用户定的口径。
+**为什么**：允许用智能体完成商业工作，也保留对使用本体提供竞争产品的限制。
 
 **义务**（不是选择，是义务）：随包的第三方组件必须保留各自的版权声明与许可文本，见 `THIRD-PARTY-LICENSES.md`；其中 `@img/sharp-win32-x64` 与 `@img/sharp-wasm32` 是 **LGPL-3.0-or-later**，必须附全文、给源码地址、并允许使用者替换该组件。
 

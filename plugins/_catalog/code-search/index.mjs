@@ -9,9 +9,9 @@
  * ripgrep 二进制来自 `@vscode/ripgrep`（它把 win32-x64 的 rg.exe 放在一个可选依赖包里）。
  * 解析用 rg 的 `--json`，不用 `--vimgrep`：上下文行在文本模式里和命中行混在一起，容易解析歪。
  */
-import {t} from '../../src/i18n.mjs';
-import {tool} from '../../src/tool-helper.mjs';
-import {resolveInside, resolveWorkspaceRoot, runChild} from '../../src/plugin-guard.mjs';
+import {t} from 'a2p2a-agents/host';
+import {tool} from 'a2p2a-agents/host';
+import {resolveInside, resolveWorkspaceRoot, runChild} from 'a2p2a-agents/host';
 
 /** 默认排除的目录（rg 自己也会跳过隐藏文件与 .gitignore 里的东西，这两类不总在里面）。 */
 const DEFAULT_EXCLUDES=['node_modules','.git','dist','.shen'];

@@ -17,7 +17,7 @@
 | 文件与命令工具（读/写/改/跑） | 不读写就干不了活 |
 | 插件宿主 | 加载插件的机制 |
 
-其余**一律是插件**（默认启用与否写在清单里）：例如网页 UI、浏览器、桌面 MCP 和微信。终端和用户 MCP 配置是核心；随包的官方插件见[发布清单](PLUGIN-INVENTORY.md)，只有 `connector-wechat` 默认开启。
+其余**一律是插件**（默认启用与否写在清单里）：例如网页 UI、浏览器、桌面 MCP 和微信。终端和用户 MCP 配置是核心；随包的官方插件见[发布清单](PLUGIN-INVENTORY.md)，v0.2.0 主包只自带默认启用的 `ui-web`。
 
 ## 1. 插件长什么样
 
@@ -59,8 +59,8 @@ plugins/office/index.mjs
 
 ### 插件放哪儿（按顺序扫描，同 id 先到先得）
 
-1. `<安装目录>/plugins/<id>/` —— 初始包自带或与核心源码配套的手动安装
-2. `<数据目录>/plugins/<id>/` —— 独立插件，不应通过相对路径依赖安装目录的 `src/`
+1. `<数据目录>/plugins/<id>/` —— 用户插件，同 id 优先；独立插件应依赖 `a2p2a-agents/host`，而不是通过相对路径引用安装目录的 `src/`。
+2. `<安装目录>/plugins/<id>/` —— 随包插件（v0.2.0 只有 `ui-web`）；不写这里。
 3. `node_modules/shen-plugin-<id>/` —— npm 包（`package.json` 里带 `shen-plugin.json` 或 `"shen": {...}`；这些是保留的插件契约名称）
 
 ### 状态（**不许假装成功**）
@@ -286,16 +286,28 @@ a2p2a plugins doctor           # 状态诊断与修复建议
 ### 安装官方插件
 
 ```powershell
-a2p2a plugin list                  # 查看已安装和可用的插件，以及清单默认开关
-a2p2a plugin install media-studio  # 从本地仓库复制；不会覆盖已安装版本
-a2p2a plugin remove media-studio   # 移到 plugins/_disabled/media-studio，不删除
+a2p2a plugins available          # 列出官方商店，含版本、平台、依赖和更新提示
+a2p2a plugins install driver-echo # 按商店 ID 安装到数据目录
+a2p2a plugin list                  # 查看已安装和本地目录中的插件
+a2p2a plugin install browser-cdp  # 从本地仓库复制；不会覆盖已安装版本
+a2p2a plugin remove browser-cdp   # 移到 plugins/_disabled/browser-cdp，不删除
 ```
 
-这里的 `plugin`（单数）只操作 **a2p2a 安装目录**的 `plugins/`，不读写用户插件配置，也不联网。`plugins`（复数）则管理运行时开关与配置。安装或移除后须重启；默认关闭的插件，重启后还需用 `a2p2a plugins enable <id>` 显式启用。安装命令不安装插件额外依赖。
+启动时从内置索引或本机缓存显示商店，后台从 `raw.githubusercontent.com` 刷新。远程索引和 GitHub 搜索共用 5 秒截止时间。远程索引验证成功后以 ETag 和 24 小时有效期存到 `<数据目录>/plugin-index-cache.json`。远程暂不可用时优先用缓存，随后回退到内置索引。索引的 `requires` 可列出外部命令、配置及可选的 `packages` 字段。GitHub 搜索结果仅供发现。设置 → 插件 → 下载插件可查看来源、版本和依赖后确认安装。也可用 `/plugins market` 查看。`A2P2A_PLUGIN_INDEX_OFFLINE=1` 可关闭商店刷新。
 
-源码检出中的 `plugins/_catalog/` 提供首批可选官方插件：`media-studio`、`vision-gemini`、`pdf-edit`、`browser-cdp`、`code-search`。0.1.1 的 npm 主包不包含此目录；没有本地仓库时 `install` 会直接报错，不会远程下载。
+`plugin`（单数）管理 `<数据目录>/plugins/`，目录由 `/home` 显示。程序目录可能在 npm 更新时重建，数据目录中的插件不受影响。`plugins`（复数）管理运行时开关与配置；`/plugins list` 标记 `user` 或 `bundled`。安装或移除后须重启；默认关闭的插件可用 `a2p2a plugins enable <id>` 显式启用。
 
-要恢复移除的插件，在目标目录没有同名插件时，将 `plugins/_disabled/<id>` 移回 `plugins/<id>`，再重启。已有同名备份时，`remove` 不会覆盖它。
+`a2p2a plugin install <源>` 支持 `github:owner/repo[#tag或commit]`、`git+https://...`、`https://...git` 和 npm 包名（`npm:` 前缀可选），也可在保留 `_catalog` 的源码树中使用原有短名。仓库或包的根目录须有 `shen-plugin.json`，`id` 须匹配从源名推导的目标目录名（去掉 `.git` 和 `a2p2a-plugin-`、`shen-plugin-` 或 `plugin-` 前缀）。默认信任 `tendQQ/` GitHub 仓库，通过 `api.github.com` 下载并校验仓库快照。其他 Git 或 npm 来源需要显式 `--trust`。下载过程不会执行安装脚本或安装额外依赖。商店会标记可更新的已装插件，原有安装命令不会覆盖现有安装。
+
+备份时退出程序，复制数据目录中的 `plugins/`、`plugins.json` 和 `plugin-data/`（也可备份整个数据目录）。手动卸载前先退出程序，再移动或删除 `<数据目录>/plugins/<id>/`；`plugin remove <id>` 则移到同一数据目录的 `plugins/_disabled/<id>`，不覆盖已有同名备份，也不清除配置和插件数据。要恢复，可把备份移回 `plugins/<id>` 后重启。旧版程序目录里的自装插件请在升级前移出并备份。
+
+### Windows 桌面：UIA 与 OCR 坐标兜底
+
+优先使用 `desktop_uia_*` 查找或操作真实的 UI Automation 控件。没有可用控件时，`desktop_click_text` 用 Windows 自带 OCR 在截图里定位**可见文字**；不能识别纯图标，也不执行 UIA Invoke。返回 `method: "coords"`、OCR 的 `matchText`、`bbox` 和中心点 `x/y`；Windows OCR 不提供置信度，`confidence` 为 `null`，不要视为高置信度。
+
+先把目标窗口置前，用 `{ "text": "测试识图兜底 2026", "dryRun": true }` 预览，不移动指针也不点击。匹配限于同一 OCR 行，忽略空白与大小写；框覆盖命中的 OCR 单词。多处命中须提供从 0 开始、按 OCR 读取顺序的 `index`。确认后去掉 `dryRun`，工具会重新截图并校验目标窗口及命中字块后发送一次左键点击；`injected: true` 表示已发送，并不证明应用执行了某个动作。
+
+不传 `screenshotPath` 时，截图和坐标均针对当前前台窗口，返回的是屏幕物理像素。传入本地绝对 PNG 路径时，`dryRun: true` 返回相对于 PNG 的像素坐标；要直接点击，应使用 `desktop_screenshot` 指定前台窗口 `hwnd` 得到的未裁剪 PNG，且该窗口须仍在前台、尺寸和命中字块须与截图一致。任意历史截图、全屏图或裁剪图只应用来预览。缺 OCR 语言包时会明确报错，需在 Windows 语言设置中添加；插件不会下载语言包。 小字或低对比度文字可能被误识别；可先放大应用显示，再重新预览定位。
 
 ## 8. 可复现验证
 

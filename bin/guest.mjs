@@ -3,13 +3,16 @@ import {t} from '../src/i18n.mjs';
 import {resolve,join,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {loadPermissionGuard} from '../src/permission-guard.mjs';
-import {loadConfigFile} from '../src/config.mjs';
+import {initLanguage,loadConfigFile} from '../src/config.mjs';
+import {holdHome} from '../src/home.mjs';
 import {createGuestApp,createGuestPluginHost} from '../src/guest-app.mjs';
 
 const GUEST_HOME=process.env.SHEN_GUEST_HOME||process.env.A2P2A_HOME||process.env.SHEN_HOME;
 
 export async function runGuest({home=GUEST_HOME,args=process.argv.slice(2),guard}={}){
  if(!home)throw Error(t('cli.guest.run-guest.select-home'));
+ initLanguage(home);
+ holdHome(home);
  guard??=loadPermissionGuard({home,requiredGuest:true});
  process.title='A2P2A-GUEST';
  if(args.length>1||!['start','wechat-login'].includes(args[0]||'start'))throw Error(t('cli.guest.run-guest.usage-node-bin-guest'));

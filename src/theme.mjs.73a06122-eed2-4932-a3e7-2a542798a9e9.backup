@@ -1,0 +1,27 @@
+import {t} from './i18n.mjs';
+const CODES={brand:94,accent:96,dim:90,tool:33,ok:92,bad:91,user:96,agent:97,warn:93};
+export function colors(on=process.stdout.isTTY&&!process.env.NO_COLOR){
+ const wrap=code=>text=>on?`\x1b[${code}m${text}\x1b[0m`:String(text);
+ const paint={};for(const [name,code] of Object.entries(CODES))paint[name]=wrap(code);
+ return paint;
+}
+export function width(){return Math.max(40,Math.min(120,process.stdout.columns||100));}
+function cells(text){
+ let n=0;for(const ch of String(text)){const cp=ch.codePointAt(0);
+  n+=(cp>=0x1100&&(cp<=0x115f||(cp>=0x2e80&&cp<=0xa4cf)||(cp>=0xac00&&cp<=0xd7a3)||(cp>=0xf900&&cp<=0xfaff)||(cp>=0xfe10&&cp<=0xfe6f)||(cp>=0xff01&&cp<=0xff60)||cp>=0x1f300))?2:1;}
+ return n;
+}
+export function fit(text,size){let out='';for(const ch of String(text)){if(cells(out+ch)>size)break;out+=ch;}return out+' '.repeat(Math.max(0,size-cells(out)));}
+export function banner(paint,info){
+ const w=width();const inner=w-4;const lines=[];
+ const title=t('theme.title.shen-local-agent');
+ lines.push('╭'+fit(title,w-2).replace(/ +$/g,m=>'─'.repeat(m.length))+'╮');
+ const left=[t('theme.left.light-depths')];
+ const right=[t('theme.right.model-arg1', {arg1: `${info.model}`}),t('theme.right.session-arg1', {arg1: `${info.sessionId}`}),t('theme.right.workspace-arg1', {arg1: `${info.cwd}`}),'',t('theme.right.tools-arg1-available', {arg1: `${info.tools}`}),t('theme.right.memories-arg1-saved', {arg1: `${info.memory}`}),info.cacheNote,'',t('theme.right.type-help-see-commands')];
+ const lw=20,rw=inner-lw-3;
+ for(let i=0;i<Math.max(left.length,right.length);i++)lines.push('│ '+fit(left[i]||'',lw)+' │ '+fit(right[i]||'',rw)+' │');
+ lines.push('╰'+'─'.repeat(w-2)+'╯');
+ const out=lines.join('\n');
+ return info.color?paint.brand(out):out;
+}
+export const ICON={user:t('theme.icon.you'),agent:t('theme.icon.shen'),tool:'⚙',ok:'✔',bad:'✖'};

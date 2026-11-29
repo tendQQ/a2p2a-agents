@@ -1,3 +1,4 @@
+import './host-peer-test-setup.mjs';
 /**
  * 微信二维码：**只归一成一个能直接显示的地址，不再自己写网页**。
  *
@@ -21,7 +22,8 @@ import {mkdtempSync,readdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:http';
-import {resolveQrTarget,httpBinary,openUrl} from '../plugins/connector-wechat/protocol.mjs';
+
+const {resolveQrTarget,httpBinary,openUrl}=await import('../plugins/connector-wechat/protocol.mjs');
 
 // 一张 1×1 的 PNG（真实魔数，imageMagic 认它）
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8AAAwAB/AF+7l0AAAAASUVORK5CYII=','base64');

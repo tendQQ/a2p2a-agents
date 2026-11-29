@@ -5,7 +5,7 @@
  * 状态口径（docs/PLUGIN.md §1）：没配好就是 not_configured + 一句"怎么办"，
  * 不许在 README 说支持、在状态里说 ready。
  */
-import {resolvePluginSettings} from '../../src/config.mjs';
+import {resolvePluginSettings} from 'a2p2a-agents/host';
 import {t} from './translate.mjs';
 import * as wechat from './protocol.mjs';
 import * as store from './store.mjs';
@@ -78,13 +78,13 @@ export default {
      *   "显示已连接、微信里发消息没反应"（2026-10-31 实测踩到）。
      */
     let healthCache={at:0,result:null};
-    async function loginHealth({force=false,timeoutMs=8_000}={}){
+    async function loginHealth({force=false,timeoutMs=8_000,signal}={}){
       if(!force&&healthCache.result&&Date.now()-healthCache.at<30_000)return healthCache.result;
       const ready=configured();
       if(!ready.ok)return {ok:false,expired:false,verified:false,reason:ready.why};
       const userId=String(store?.getOwner?.(home)||'');
       let result;
-      try{result=await wechat.probeLogin({token:ready.config.token,baseURL:ready.config.baseURL||undefined,insecure,userId,timeoutMs});}
+      try{result=await wechat.probeLogin({token:ready.config.token,baseURL:ready.config.baseURL||undefined,insecure,userId,timeoutMs,signal});}
       catch(error){result={ok:false,expired:false,verified:false,reason:t('plugin.connector-wechat.login-health.login-check-failed-arg1', {arg1: `${String(error?.message||error)}`})};}
       healthCache={at:Date.now(),result};
       if(result.expired)expired=true;
@@ -212,7 +212,7 @@ export default {
       return {ok:true,to:target,file:absolutePath,kind:mediaKind,bytes:info.size,queued:true,
         note:t('plugin.connector-wechat.send-media-to.queued-outbox-sending-started')};
     }
-    async function start(){
+    async function start({signal}={}){
       if(channel)return {state:'ready',detail:statusView().detail,already:true};
       if(starting)return starting;
       starting=(async()=>{
@@ -220,7 +220,9 @@ export default {
         if(!ready.ok)throw new Error(t('plugin.connector-wechat.start.we-chat-channel-configured-arg1', {arg1: `${ready.why}`}));
         // 开通道之前先真的问一次服务端：token 过期了还硬开，用户只会看到"没反应"。
         // 探测超时给 5 秒：网络不好时不能把启动卡在探活上（探不通就照常开，让通道自己报错）。
-        const health=await loginHealth({force:true,timeoutMs:5_000});
+        const health=await loginHealth({force:true,timeoutMs:5_000,signal});
+        signal?.throwIfAborted();
+        if(signal&&!health.ok)throw new Error(health.reason);
         if(health.expired){
           throw new Error(t('plugin.connector-wechat.start.we-chat-login-expired-server'));
         }
@@ -293,21 +295,20 @@ export default {
     }
 
     /**
-     * 扫码登录。**不要把这一轮卡在等待扫码上**：二维码交出去就返回，
-     * 用户在手机上确认是几十秒到几分钟的事，期间对话不能被挂住。
+     * 普通命令和工具交出二维码即返回。首启向导传入取消信号，等待扫码确认。
      * 二维码归一成**一个地址**（http(s) 或 data: URL —— 不再自己写网页），并顺手用浏览器打开。
      */
     // 登录单飞（第二道保险）：重复点"扫码登录"不会再起第二个轮询，
     // 否则旧轮询拿着作废二维码一直超时，界面上就会刷"iLink 报错：请求超时"。
     let loginInFlight=null;
-    async function login({force=false,initialOnly=false,onQr}={}){
+    async function login({force=false,initialOnly=false,onQr,signal}={}){
      if(initialOnly){
       if(!home)throw new Error(t('plugin.connector-wechat.login.cannot-locate-data-directory'));
       const {alreadyConfigured,result}=await wechat.loginInitial(home,{insecure,onQr,timeoutMs:config.loginTimeoutMs});
       return {alreadyConfigured,loggedIn:Boolean(result)};
      }
-     if(loginInFlight)return loginInFlight;
-     loginInFlight=(async()=>{
+     if(loginInFlight&&!signal)return loginInFlight;
+     const run=(async()=>{
       if(!home)throw new Error(t('plugin.connector-wechat.login.cannot-locate-data-directory'));
       // ★ 已经登录了就不再起二维码轮询（除非人类明确要换号 force=true）。
       //   踩过（2026-10-17）：通道在跑、微信能收发，却反复刷 `iLink 报错：请求超时（15000ms）`，
@@ -317,18 +318,22 @@ export default {
        if(existing){
         // ★ token 过期了还回"已经登录了"就是在骗人：用户以为重新连上了，微信里怎么发都没反应
         //   （2026-10-31 实测：status 说已登录，服务端早就 session timeout）。
-        const health=await loginHealth({force:true});
-        if(!health.expired){
+        const health=await loginHealth({force:true,signal});
+        signal?.throwIfAborted();
+        if(!health.expired&&(!signal||health.ok)){
          api.emit({type:'channel-status',channel:'wechat',state:'ready',
           detail:t('plugin.connector-wechat.login.already-signed-account-arg1', {arg1: `${existing.accountId||t('plugin.connector-wechat.login.unknown')}`})});
          return {loggedIn:true,already:true,accountId:existing.accountId,qrUrl:''};
         }
+        if(!health.expired)throw new Error(health.reason);
         api.emit({type:'channel-status',channel:'wechat',state:'expired',
          detail:t('plugin.connector-wechat.login.last-login-expired-arg1', {arg1: `${health.reason}`})});
        }
       }
+      loginError='';
+      lastQrUrl='';
       const pending=wechat.loginWechat(home,{timeoutMs:config.loginTimeoutMs,
-        insecure,
+        insecure,signal,
         onEvent:event=>{
           if(event?.type==='qr-already-logged-in'){
             api.emit({type:'channel-status',channel:'wechat',state:'ready',
@@ -336,8 +341,9 @@ export default {
           }
           if(event?.type==='qr'){
             Promise.resolve()
-              .then(()=>wechat.resolveQrTarget(home,{qrImage:event.qrImage,insecure}))
+              .then(()=>wechat.resolveQrTarget(home,{qrImage:event.qrImage,insecure,signal}))
               .then(async target=>{
+                if(signal?.aborted)return;
                 if(!target?.url){
                   api.emit({type:'channel-status',channel:'wechat',state:'login_pending',
                     detail:t('plugin.connector-wechat.on-event.unrecognized-qr-code-arg1', {arg1: `${target?.note||t('plugin.connector-wechat.on-event.no-explanation')}`, arg2: `${String(target?.raw||'').slice(0,120)}`})});
@@ -345,12 +351,14 @@ export default {
                 }
                 lastQrUrl=target.url;
                 let browserNote='';
-                const opened=await wechat.openUrl(target.url,{onFailure:failure=>{browserNote=failure.reason;}});
+                const opened=await wechat.openUrl(target.url,{signal,onFailure:failure=>{browserNote=failure.reason;}});
+                if(signal?.aborted)return;
                 api.emit({type:'channel-status',channel:'wechat',state:'login_pending',
                   detail:t('plugin.connector-wechat.on-event.qr-code-url-arg1', {arg1: `${opened?t('plugin.connector-wechat.on-event.attempted-open-default-browser'):''}`, arg2: `${target.url}`})+
                    ([target.note,browserNote].filter(Boolean).length?t('plugin.connector-wechat.on-event.note-arg1', {arg1: `${[target.note,browserNote].filter(Boolean).join('；')}`}):'')});
               })
               .catch(error=>{
+                if(signal?.aborted)return;
                 api.emit({type:'channel-status',channel:'wechat',state:'not_configured',
                   detail:t('plugin.connector-wechat.on-event.could-get-qr-code', {arg1: `${String(error?.message||error)}`})});
               });
@@ -398,16 +406,20 @@ export default {
           }
         },
       });
+      // Setup waits for confirmation before opening the channel. Other callers still return the QR promptly.
+      if(signal){
+       const result=await pending;
+       return {loggedIn:Boolean(result),accountId:result?.accountId,qrUrl:lastQrUrl};
+      }
       // 不等它：结果落在磁盘上，稍后用 wechat_status 查
       pending.catch(error=>{loginError=String(error?.message||error);});
       await new Promise(resolve=>setTimeout(resolve,1200));
       return {loggedIn:Boolean(wechat.loadWechat(home)),qrUrl:lastQrUrl,error:loginError};
      })();
-     try{
-      return await loginInFlight;
-     }finally{
-      loginInFlight=null;
-     }
+     if(signal)return run;
+     loginInFlight=run;
+     try{return await run;}
+     finally{loginInFlight=null;}
     }
 
     async function logout(){
@@ -492,7 +504,7 @@ export default {
       name:'wechat',
       description:t('plugin.connector-wechat.setup.we-chat-channel-status-login'),
       usage:'wechat <status|login|logout|on|off|interrupt>',
-      async run({args,write}){
+      async run({args,write,signal}){
         const action=String(args?.[0]||'status').toLowerCase();
         if(action==='status'){
           // 真的问一次服务端：光看配置文件存在就报"已登录"会把过期说成正常（用户被坑过）
@@ -502,12 +514,13 @@ export default {
         }
         if(action==='login'){
           const force=['--new','--relogin','换号','relogin'].some(token=>args.includes(token));
-          const result=await login({force});
+          const result=await login({force,signal});
           write(result.alreadyLoggedIn
             ?t('plugin.connector-wechat.run.already-signed-account-arg1', {arg1: `${result.accountId||t('plugin.connector-wechat.login.unknown')}`})
             :result.error?t('plugin.connector-wechat.run.login-failed-arg1', {arg1: `${result.error}`})
             :result.loggedIn?t('plugin.connector-wechat.run.signed')
             :t('plugin.connector-wechat.run.qr-code-url-arg1', {arg1: `${result.qrUrl||t('plugin.connector-wechat.run.unavailable-see-logs')}`}));
+          if(signal)return result;
           return;
         }
         if(action==='logout'){await logout();write(t('plugin.connector-wechat.run.signed-out-we-chat'));return;}

@@ -11,12 +11,12 @@
  *
  * 拆页按 1 开始的行号/页码口径（和第几页一致，不从 0 数）。
  */
-import {t} from '../../src/i18n.mjs';
+import {t} from 'a2p2a-agents/host';
 import {existsSync, readFileSync, writeFileSync} from 'node:fs';
 import {degrees, PDFDocument, rgb, StandardFonts} from 'pdf-lib';
 
-import {tool} from '../../src/tool-helper.mjs';
-import {ensureParent, fileBytes, refuseOverwrite, resolveInside, resolveWorkspaceRoot} from '../../src/plugin-guard.mjs';
+import {tool} from 'a2p2a-agents/host';
+import {ensureParent, fileBytes, refuseOverwrite, resolveInside, resolveWorkspaceRoot} from 'a2p2a-agents/host';
 
 /** 可嵌入 PDF 的中文字体（都要**单体 TTF**；.ttc 不支持）。可用 SHEN_PDF_FONT 或 config.fontFile 覆盖。 */
 const CJK_TTF=['C:/Windows/Fonts/simhei.ttf','C:/Windows/Fonts/Deng.ttf','C:/Windows/Fonts/msyhbd.ttf',

@@ -1,3 +1,4 @@
+import './host-peer-test-setup.mjs';
 // Offline acceptance: real CLI/kernel/agents + local model, search and iLink fixtures.
 // Run: node tools/config-audit.mjs [case-name ...]. Output & homes use a new OS temp directory.
 import assert from 'node:assert/strict';

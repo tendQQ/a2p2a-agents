@@ -15,7 +15,7 @@ import {existsSync,readdirSync,rmSync,statSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 
 /** 深的 home 里已知的东西（用来判断"这确实是个数据目录"）。 */
-const KNOWN=['config.json','models.json','credentials.json','plugins.json','mcp.json','persona','wechat','sessions','brain','plugin-data','workspaces','wechat.json'];
+const KNOWN=['config.json','models.json','credentials.json','plugins.json','mcp.json','mcp-audit.jsonl','persona','wechat','sessions','brain','plugin-data','workspaces','wechat.json'];
 
 /** 导出给启动流程：给一个 home 报"会删什么"（不删）。 */
 export function describeWipe(home){

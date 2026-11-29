@@ -88,20 +88,30 @@ function pluginMessage(lang, key) {
 
 function normalize(locale) {
  const value = String(locale ?? '').trim().toLowerCase();
- if (value.startsWith('zh')) return 'zh-CN';
+ if (/^zh(?:$|[-_.@])/.test(value)) return 'zh-CN';
  if (/^en(?:$|[-_.@])/.test(value)) return 'en';
  return undefined;
 }
 
-export function resolveLanguage(env = process.env, systemLocale = Intl.DateTimeFormat().resolvedOptions().locale, platform = process.platform) {
+export function resolveLanguage(env = process.env, systemLocale = Intl.DateTimeFormat().resolvedOptions().locale, platform = process.platform, configured) {
  const candidates = platform === 'win32' ? [env.LANG, systemLocale] : [env.LC_ALL, env.LANG, systemLocale];
  const locale = candidates.find(value => String(value ?? '').trim());
- return normalize(env.SHEN_LANG) ?? normalize(locale) ?? 'en';
+ return normalize(env.SHEN_LANG) ?? normalize(configured) ?? normalize(locale) ?? normalize(systemLocale) ?? 'en';
 }
 
-export const language = resolveLanguage();
+export let language = resolveLanguage();
+export function normalizeLanguage(value) {
+ const normalized = normalize(value);
+ if (!normalized) throw new Error(t('cli.lang.invalid', {value: String(value ?? '')}));
+ return normalized;
+}
+export function setLanguage(value) {
+ return language = normalizeLanguage(value);
+}
 
+// Default to the live locale. Explicit locale lookups remain available for catalogs.
 export function translate(lang, key, vars) {
+ if (typeof key !== 'string') [lang, key, vars] = [language, lang, key];
  const message = messages[lang]?.[key] ?? messages.en[key] ?? pluginMessage(lang, key) ?? key;
  return interpolate(message, vars);
 }
@@ -111,5 +121,5 @@ export function interpolate(message, vars) {
 }
 
 export function t(key, vars) {
- return translate(language, key, vars);
+ return translate(key, vars);
 }

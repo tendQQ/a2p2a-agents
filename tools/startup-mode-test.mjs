@@ -13,6 +13,8 @@ import {childEnv} from './_test-env.mjs';
 const pty=process.env.STARTUP_TEST_PTY
  ?createRequire(import.meta.url)(resolve(process.env.STARTUP_TEST_PTY)):null;
 const cli=join(import.meta.dirname,'..','bin','shen.mjs');
+const {name,version}=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
+const bannerTitle=`${name} v${version}`;
 const sandbox=mkdtempSync(join(process.env.STARTUP_TEST_DIR||tmpdir(),'startup-mode-'));
 const preload=join(sandbox,'preload.mjs');
 writeFileSync(preload,`import {Interface} from 'node:readline/promises';
@@ -255,10 +257,10 @@ try{
   await waitFor(child,zh?/^ {6}模式 +cli\r?$/m:modeCli);
   child.write('/exit\n');await child.done();
   const lines=child.text().split(/\r?\n/);
-  const start=lines.findIndex(line=>line.endsWith('a2p2a-agents v0.1.0'));
+  const start=lines.findIndex(line=>line.endsWith(bannerTitle));
   assert.ok(start>=0);
   const banner=lines.slice(start,start+9);
-  assert.match(banner[0],/^ {2}◉◌ +a2p2a-agents v0\.1\.0$/);
+  assert.equal(banner[0].replace(/^ {2}◉◌ +/,''),bannerTitle);
   assert.equal(banner[0].length,columns);
   const visibleCells=line=>[...line].reduce((size,ch)=>size+(/\p{Script=Han}/u.test(ch)?2:1),0);
   banner.forEach(line=>assert.ok(visibleCells(line)<=columns,line));

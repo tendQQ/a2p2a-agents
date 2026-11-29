@@ -4,19 +4,16 @@
  * 纪律（都是这个插件存在的理由）：
  *   · **零依赖**：只用 node:http，页面自包含（见 page.mjs）——断网也能开。
  *   · **只绑本机**：127.0.0.1，默认端口 7788。
- *   · **必须有令牌**：启动时随机生成，只在启动那一行把带令牌的完整地址打出来；
- *     之后任何地方都不再打印它（日志/文件里绝不出现）。
+ *   · **必须有令牌**：启动时随机生成，带令牌的地址由 start() 返回给宿主；插件日志不记录它。
  *   · **不许假装**：`api.core.submit` 不在就如实说（/state 标出来，/say 回 503），
  *     不做"看起来提交成功"的假动作。
  *   · **能摘掉**：dispose() 关服务器、断开所有 SSE 连接、摘总线订阅，端口必须放掉。
  */
-import {resolvePluginSettings,resolveCoreSettings} from '../../src/config.mjs';
-import {t} from '../../src/i18n.mjs';
+import {resolvePluginSettings,resolveCoreSettings,t,language} from 'a2p2a-agents/host';
 import {createServer} from 'node:http';
 import {randomBytes,timingSafeEqual} from 'node:crypto';
 import {renderPage} from './page.mjs';
 
-/** SSE 心跳：中间的代理/浏览器会掐掉长时间没数据的连接。 */
 /** 只把"看得懂"的事件推给页面；认不出来的照样推（前端按 type 兜底显示），
  *  但下面这些明显与界面无关的噪音直接滤掉（否则一屏全是内部事件）。 */
 const DROP_TYPES=new Set(['compacted-raw']);
@@ -63,16 +60,14 @@ function readBody(request,maxBodyBytes){
     const chunks=[];
     request.on('data',chunk=>{
       size+=chunk.length;
-      if(size>maxBodyBytes){reject(Object.assign(new Error(t('plugin.ui-web.read-body.request-body-too-large')),{statusCode:413}));request.destroy();return;}
+      if(size>maxBodyBytes){reject(Object.assign(new Error(t('plugin.ui-web.read-body.request-body-too-large')),{statusCode:413}));return;}
       chunks.push(chunk);
     });
     request.on('end',()=>resolve(Buffer.concat(chunks).toString('utf8')));
     request.on('error',reject);
+    request.on('aborted',()=>reject(new Error('Request aborted')));
   });
 }
-
-/** start() 返回的那个界面对象（dispose 时用它收尾）。模块级 = 不会与别的实例串。 */
-let registeredUi=null;
 
 export default {
   async setup(api){
@@ -83,17 +78,27 @@ export default {
     const {listPageSize}=resolveCoreSettings('tasks',home);
     const host=String(config.host||'127.0.0.1');
     if(host!=='127.0.0.1')throw new Error(t('plugin.ui-web.loopback-only'));
-    const page=renderPage();
-
-    // 会话 id：内核提交是按会话走的。拿不到就问内核要，最后才用 'main'。
-    const sessionId=safeCall(()=>valueOf(core.models,'frontend',null)?.sessionId,null)
-      ||safeCall(()=>core.session?.id,null)
-      ||safeCall(()=>core.sessionId,null)
-      ||'main';
+    // The host can change the frontend session without restarting this plugin.
+    const sessionId=()=>String(api.core?.session?.id||core.session?.id||core.sessionId
+      ||valueOf(core.models,'frontend',null)?.sessionId||'main');
+    const modelTool=()=>{
+      const kernel=api.core?.kernel;
+      const agent=kernel?.agent?.(sessionId());
+      // model_use already implements registry updates and the host's frontend remount.
+      return agent&&kernel.ctx?.get?.('tools')?.get?.('model_use',agent);
+    };
+    let switching=false;
+    let submissions=0;
+    const pendingAnswers=new Set();
+    let offScopedStream=null;
+    let starting=null;
+    let disposed=false;
 
     /** 内核能力盘点：缺什么就如实说什么，不写"假装有"。 */
     function capabilities(){
       const canSubmit=typeof core.submit==='function';
+      const kernel=api.core?.kernel;
+      const hasFrontend=typeof kernel?.agent!=='function'||Boolean(safeCall(()=>kernel.agent(sessionId()),null));
       const canCancel=typeof core.cancel==='function';
       const gaps=[];
       if(!canSubmit)gaps.push(t('plugin.ui-web.capabilities.kernel-does-provide-api'));
@@ -102,15 +107,18 @@ export default {
         submit:canSubmit,
         cancel:canCancel,
         bus:typeof core.bus?.on==='function',
+        kernelReady:canSubmit&&(!('kernel' in core)||(Boolean(kernel)&&(switching||hasFrontend))),
+        scopedStream:Boolean(offScopedStream),
+        modelSwitch:typeof safeCall(modelTool,null)?.execute==='function',
         tasks:Boolean(core.tasks),
         // C8：插件层只拿三个窄入口（派单 / 取消 / 回答）。有哪个报哪个，缺了就如实缺。
         dispatchEntry:Boolean(core.dispatchEntry),
-        cancelEntry:Boolean(core.cancelEntry),
-        answerEntry:Boolean(core.answerEntry),
+        cancelEntry:typeof core.cancelEntry?.cancelTask==='function',
+        answerEntry:typeof core.answerEntry?.answer==='function',
         // 这一项现在会如实报 false：核心不再把整个 knowledge 交给插件层
         knowledge:Boolean(core.knowledge),
         plugins:Boolean(core.plugins),
-        warning:gaps.join('；'),
+        warning:[...gaps,valueOf(core,'submissionWarning','')].filter(Boolean).join('；'),
       };
     }
 
@@ -139,6 +147,21 @@ export default {
       };
     }
 
+    function taskView(row){
+      return {
+        id:row.id,
+        workspace:String(row.workspace||''),
+        goal:String(row.goal||row.note||''),
+        status:String(row.status||''),
+        model:String(row.model||''),
+        note:String(row.note||''),
+        missing:String(row.missing||''),
+        resultPath:String(row.result_path||row.resultPath||''),
+        createdAt:String(row.created_at||row.createdAt||''),
+        updatedAt:String(row.updated_at||row.updatedAt||''),
+      };
+    }
+
     function taskRows(){
       // C8：只走窄入口（派单入口的 list = 只读的任务列表）。
       // 老的 core.tasks.list 是同一条路的老名字，留着兜底；**不再**去碰 core.knowledge。
@@ -147,14 +170,7 @@ export default {
       if(entry&&typeof entry.list==='function')rows=safeCall(()=>entry.list({limit:listPageSize}),[]);
       else if(core.tasks&&typeof core.tasks.list==='function')rows=safeCall(()=>core.tasks.list(),[]);
       if(!Array.isArray(rows))rows=[];
-      return rows.map(row=>({
-        id:row.id,
-        workspace:String(row.workspace||''),
-        goal:String(row.goal||row.note||''),
-        status:String(row.status||''),
-        model:String(row.model||''),
-        updatedAt:String(row.updated_at||row.updatedAt||''),
-      }));
+      return rows.map(taskView);
     }
 
     function pluginRows(){
@@ -179,7 +195,9 @@ export default {
       return {
         ok:true,
         at:nowIso(),
-        session:{id:sessionId},
+        language:language(),
+        session:{id:sessionId()},
+        heartbeatMs:sseHeartbeatMs,
         core:capabilities(),
         models:modelView(),
         tasks:taskRows(),
@@ -196,12 +214,15 @@ export default {
 
     // ── SSE ────────────────────────────────────────────────────────────────
     const clients=new Set();
+    function sendSse(client,payload){
+      // A client that stops reading cannot retain an unbounded queue of events.
+      if(client.destroyed||client.writableLength>1024*1024){client.destroy();return;}
+      try{client.write(payload);}catch{client.destroy();}
+    }
     function broadcast(eventName,data){
+      if(!clients.size)return;
       const payload=`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
-      for(const client of [...clients]){
-        try{client.write(payload);}
-        catch{clients.delete(client);}
-      }
+      for(const client of clients)sendSse(client,payload);
     }
     function onBusEvent(event){
       if(!event||typeof event!=='object')return;
@@ -217,11 +238,75 @@ export default {
     let token='';
     let server=null;
     let heartbeat=null;
+    let closing=null;
+    const sockets=new Set();
 
     function authorized(request,url){
+      if(!token)return false;
       const header=String(request.headers['authorization']||'');
       const headerToken=header.toLowerCase().startsWith('bearer ')?header.slice(7).trim():'';
       return tokenEquals(url.searchParams.get('token'),token)||tokenEquals(headerToken,token);
+    }
+
+    function fail(response,status,key,vars){
+      json(response,status,{ok:false,error:t(key,vars)});
+    }
+
+    async function handleAction(request,response,path){
+      let input;
+      try{input=JSON.parse(await readBody(request,maxBodyBytes));}
+      catch(error){
+        if(error.statusCode)json(response,error.statusCode,{ok:false,error:error.message});
+        else fail(response,400,'plugin.ui-web.handle-say.request-body-valid-json');
+        return;
+      }
+      if(path==='/model'){
+        const {role,id}=input||{};
+        if(!['frontend','backend'].includes(role)||typeof id!=='string'||!modelView().items.some(item=>item.id===id)){
+          fail(response,400,'plugin.ui-web.action.invalid-model');return;
+        }
+        const choose=safeCall(modelTool,null);
+        if(typeof choose?.execute!=='function'){fail(response,503,'plugin.ui-web.action.unavailable');return;}
+        if(switching||submissions||api.core?.kernel?.agent?.(sessionId())?.status==='running'){
+          fail(response,409,'plugin.ui-web.action.busy');return;
+        }
+        switching=true;
+        const before=modelView()[role].id;
+        try{
+          if(before!==id)await choose.execute({id,role});
+        }catch(error){
+          // The host tool updates the registry before remounting the frontend.
+          // Recover the previous selection if the remount failed.
+          if(before&&before!==modelView()[role].id){
+            try{await choose.execute({id:before,role});}
+            catch(rollback){throw new Error(`${error.message} (${rollback.message})`);}
+          }
+          throw error;
+        }finally{switching=false;}
+        const models=modelView();
+        if(models[role].id!==id){fail(response,500,'plugin.ui-web.action.model-not-applied');return;}
+        broadcast('snapshot',stateSnapshot());
+        json(response,200,{ok:true,models});
+        return;
+      }
+      const {id,text:answer}=input||{};
+      if(!Number.isSafeInteger(id)||id<1){fail(response,400,'plugin.ui-web.action.invalid-task');return;}
+      if(path==='/task/cancel'){
+        if(typeof core.cancelEntry?.cancelTask!=='function'){fail(response,503,'plugin.ui-web.action.unavailable');return;}
+        const result=await core.cancelEntry.cancelTask(id);
+        broadcast('snapshot',stateSnapshot());
+        json(response,200,{ok:true,result});
+        return;
+      }
+      if(typeof answer!=='string'||!answer.trim()){fail(response,400,'plugin.ui-web.action.empty-answer');return;}
+      if(typeof core.answerEntry?.answer!=='function'){fail(response,503,'plugin.ui-web.action.unavailable');return;}
+      if(pendingAnswers.has(id)){fail(response,409,'plugin.ui-web.action.busy');return;}
+      pendingAnswers.add(id);
+      try{
+        const result=await core.answerEntry.answer(id,answer.trim());
+        broadcast('snapshot',stateSnapshot());
+        json(response,200,{ok:true,result:result?.id?taskView(result):result});
+      }finally{pendingAnswers.delete(id);}
     }
 
     async function handleSay(request,response){
@@ -242,16 +327,24 @@ export default {
       }
       message=message.trim();
       if(!message){json(response,400,{ok:false,error:t('plugin.ui-web.handle-say.message-empty')});return;}
+      if(switching){fail(response,409,'plugin.ui-web.action.busy');return;}
+      submissions++;
+      const session=sessionId();
       try{
         const result=await core.submit(message);
         if(result?.ok===false){
           json(response,500,{ok:false,error:String(result.failure?.message||result.error||'submit failed')});
           return;
         }
-        json(response,200,{ok:true,submitted:true,session:sessionId});
+        if(result?.command){
+          json(response,200,result);
+          broadcast('snapshot',stateSnapshot());
+          return;
+        }
+        json(response,200,{ok:true,submitted:true,session,...(result?.turnEnd?{turnEnd:result.turnEnd}:{})});
       }catch(error){
         json(response,500,{ok:false,error:String(error?.message||error)});
-      }
+      }finally{submissions--;}
     }
 
     async function handleCancel(request,response){
@@ -266,7 +359,8 @@ export default {
       }
     }
 
-    function handleEvents(request,response){
+    function handleEvents(response){
+      const snapshot=JSON.stringify(stateSnapshot());
       response.writeHead(200,{
         'content-type':'text/event-stream; charset=utf-8',
         'cache-control':'no-store',
@@ -277,29 +371,47 @@ export default {
       // 客户端（fetch/EventSource）要等到下一次写才有数据 —— 表现就是"页面一直连不上"。
       response.flushHeaders?.();
       response.write(`retry: 2000\n\n`);
-      response.write(`event: snapshot\ndata: ${JSON.stringify(stateSnapshot())}\n\n`);
+      response.write(`event: snapshot\ndata: ${snapshot}\n\n`);
       clients.add(response);
-      request.on('close',()=>clients.delete(response));
+      response.on('close',()=>clients.delete(response));
+    }
+
+    function servePage(response,status=200){
+      response.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+      text(response,status,renderPage({lang:language(),title:core.uiTitle,authorized:status===200}),{contentType:'text/html; charset=utf-8'});
     }
 
     async function handle(request,response){
       let url;
       try{url=new URL(request.url||'/',`http://${host}`);}
       catch{text(response,400,t('plugin.ui-web.handle.invalid-request-url'));return;}
+      response.setHeader('Referrer-Policy','no-referrer');
+      response.setHeader('X-Content-Type-Options','nosniff');
+      const bound=server?.address()?.port||port;
+      const suppliedHost=request.headers.host?.toLowerCase();
+      const localHosts=[`${host}:${bound}`,`localhost:${bound}`];
+      if(bound===80)localHosts.push(host,'localhost');
+      if(!localHosts.includes(suppliedHost)){
+        text(response,400,t('plugin.ui-web.handle.invalid-request-url'));
+        return;
+      }
+      const pageRequest=request.method==='GET'&&['/','/index.html'].includes(url.pathname);
       if(!authorized(request,url)){
+        if(pageRequest&&request.headers.accept?.includes('text/html')){servePage(response,401);return;}
         json(response,401,{ok:false,error:t('plugin.ui-web.handle.invalid-token-use-full')});
         return;
       }
       const path=url.pathname;
       try{
         if(request.method==='GET'&&(path==='/'||path==='/index.html')){
-          text(response,200,page,{contentType:'text/html; charset=utf-8'});
+          servePage(response);
           return;
         }
-        if(request.method==='GET'&&path==='/events'){handleEvents(request,response);return;}
+        if(request.method==='GET'&&path==='/events'){handleEvents(response);return;}
         if(request.method==='GET'&&path==='/state'){json(response,200,stateSnapshot());return;}
         if(request.method==='POST'&&path==='/say'){await handleSay(request,response);return;}
         if(request.method==='POST'&&path==='/cancel'){await handleCancel(request,response);return;}
+        if(request.method==='POST'&&['/model','/task/cancel','/task/answer'].includes(path)){await handleAction(request,response,path);return;}
         json(response,404,{ok:false,error:t('plugin.ui-web.handle.unknown-route-path', {path: `${path}`})});
       }catch(error){
         try{json(response,500,{ok:false,error:String(error?.message||error)});}catch{}
@@ -307,11 +419,25 @@ export default {
     }
 
     async function startUi(){
+      if(disposed)throw new Error('UI disposed');
+      if(starting){await starting;return startUi();}
+      starting=openServer();
+      try{return await starting;}finally{starting=null;}
+    }
+
+    async function openServer(){
       const fixed=String(config.token||'').trim();
+      if(closing)await closing;
       if(server)return {url:`http://${host}:${server.address()?.port||port}/?token=...`,port:server.address()?.port||port,already:true,tokenSource:fixed?'config':'random'};
       if(fixed&&(fixed.length<16||!/^[A-Za-z0-9_-]+$/.test(fixed)))throw new Error(t('plugin.ui-web.start-ui.invalid-fixed-token-use'));
       token=fixed||randomBytes(24).toString('base64url');
-      const created=createServer((request,response)=>{handle(request,response);});
+      const created=createServer((request,response)=>{
+        handle(request,response).catch(()=>response.destroy());
+      });
+      created.on('connection',socket=>{
+        sockets.add(socket);
+        socket.on('close',()=>sockets.delete(socket));
+      });
       created.on('clientError',(_error,socket)=>{try{socket.destroy();}catch{}});
       await new Promise((resolve,reject)=>{
         const onError=error=>{
@@ -326,52 +452,51 @@ export default {
       });
       server=created;
       heartbeat=setInterval(()=>{
-        for(const client of [...clients]){
-          try{client.write(': ping\n\n');}
-          catch{clients.delete(client);}
-        }
+        if(!clients.size)return;
+        const ping=`: ping\n\nevent: health\ndata: ${JSON.stringify({language:language()})}\n\n`;
+        for(const client of clients)sendSse(client,ping);
       },sseHeartbeatMs);
       heartbeat.unref?.();
+      const ctx=api.core?.kernel?.ctx;
+      if(typeof ctx?.on==='function'){
+        // The legacy bus flattens chunks and discards their session identity.
+        // Publish an additive event for the browser, leaving the existing bus untouched.
+        offScopedStream=safeCall(()=>ctx.on('agent/assistant-stream',({frame})=>{
+          if(!clients.size||frame?.type!=='chunk'||frame.chunk?.type!=='text-delta')return;
+          const session=sessionId();
+          const attempt=String(frame.attemptId);
+          const delimiter=attempt.lastIndexOf(':');
+          if(delimiter!==-1&&attempt.slice(0,delimiter)===session){
+            broadcast('delta',{sessionId:session,text:frame.chunk.text});
+          }
+        }),null);
+      }
       const bound=server.address()?.port||port;
       const url=`http://${host}:${bound}/?token=${token}`;
-      // ★ 令牌只在这里出现这一次（这是用户唯一能拿到它的地方）。
-      api.log('info',fixed?t('plugin.ui-web.start-ui.web-interface-started-configured', {url: `${url}`}):t('plugin.ui-web.start-ui.web-interface-started-random', {url: `${url}`}));
+      // Return the launch address to the host. Never copy credentials to the plugin log sink.
       return {url,port:bound,token,tokenSource:fixed?'config':'random',ok:true};
     }
 
-    /**
-     * 关服务器并**确认端口放掉**。
-     * 顺序很重要：先让服务器停止接受新连接（close），再强杀残留连接。
-     * 反过来会把正在回的那一个请求打断（测试和用户都会看到"页面刷一半没了"）。
-     */
-    async function closeServer(){
-      const target=server;
-      server=null;
-      if(heartbeat){clearInterval(heartbeat);heartbeat=null;}
-      if(!target)return;
-      for(const client of [...clients]){try{client.end();}catch{}}
-      clients.clear();
-      await new Promise(resolve=>{
-        let settled=false;
-        const done=()=>{if(!settled){settled=true;resolve();}};
-        try{target.close(done);}catch{done();}
-        setTimeout(done,500).unref?.();
-      });
-      try{target.closeAllConnections?.();}catch{}
-    }
-
     async function stopUi(){
-      await closeServer();
+      if(starting)await starting.catch(()=>{});
+      if(closing)return closing;
+      const target=server;
+      if(!target)return {ok:true,state:'stopped'};
+      server=null;
       token='';
-      return {ok:true,state:'stopped'};
+      try{offScopedStream?.();}catch{}
+      offScopedStream=null;
+      clearInterval(heartbeat);
+      heartbeat=null;
+      closing=new Promise(resolve=>{
+        target.close(()=>resolve({ok:true,state:'stopped'}));
+        for(const client of clients)client.end();
+        clients.clear();
+        for(const socket of sockets)socket.destroy();
+      });
+      try{return await closing;}finally{closing=null;}
     }
 
-    // registerUi 只回 id；收尾用的句柄挂在自己的对象上（宿主看不见，摘插件时一起消失）
-    registeredUi={start:startUi,stop:stopUi};
-    registeredUi.dispose=async()=>{
-      if(offBus){try{offBus();}catch{}offBus=null;}
-      await stopUi();
-    };
     api.registerUi({
       id:'ui-web',
       kind:'web',
@@ -381,11 +506,10 @@ export default {
     });
 
     api.emit({type:'channel-status',channel:'ui-web',state:'ready',detail:t('plugin.ui-web.setup.web-interface-waiting-start', {host: `${host}`, port: `${port}`})});
-  },
-  async dispose(){
-    // 摘插件时的收尾：摘总线订阅 + 关服务器（端口必须放掉）。
-    // 句柄挂在 start() 里返回的那个界面对象上 → 不会和别的插件实例串。
-    try{await registeredUi?.dispose?.();}catch{}
-    registeredUi=null;
+    return async()=>{
+      disposed=true;
+      if(offBus){try{offBus();}catch{}offBus=null;}
+      await stopUi();
+    };
   },
 };

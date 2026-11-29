@@ -3,12 +3,38 @@ export default {
     "mcp.normalize-mcp-servers.mcp-json-must-contain": "mcp.json 必须是数组",
     "mcp.normalize-mcp-servers.mcp-json-entry-arg1": "mcp.json 第 {{arg1}} 项的 serverName 不合法（只能字母数字下划线横线，≤32 字）",
     "mcp.normalize-mcp-servers.mcp-server-name-missing-url": "MCP {{serverName}} 缺少 url",
-    "mcp.normalize-mcp-servers.mcp-server-name-missing-command": "MCP {{serverName}} 缺少 command"
+    "mcp.normalize-mcp-servers.mcp-server-name-missing-command": "MCP {{serverName}} 缺少 command",
+    "mcp.manage.busy": "MCP 配置正被另一进程修改：{{path}}。请重试。",
+    "mcp.manage.no-home": "没有 MCP 数据目录。",
+    "mcp.manage.duplicate": "已经有叫 {{name}} 的 MCP 服务器。已有：{{names}}",
+    "mcp.manage.not-found": "没有叫 {{name}} 的 MCP 服务器。",
+    "mcp.manage.read-error": "mcp.json 读不出来：{{code}}。文件：{{path}}",
+    "mcp.manage.save-error": "无法保存 MCP 配置：{{code}}",
+    "mcp.manage.audit-error": "无法写入 MCP 审计日志，未修改配置。",
+    "mcp.manage.not-connected": "MCP 服务未连接。",
+    "mcp.manage.visible": "工具已立即刷新，会出现在下一次模型请求的工具表中（无需重启）。",
+    "mcp.manage.unavailable": "已保存配置，但当前未注册工具。修复后可测试；下一次连接成功时工具才会出现。",
+    "mcp.manage.next-start": "探测成功；该命令无运行中的内核，下一次启动时会加载这些工具。",
+    "mcp.manage.removed": "已移除配置并立即撤下工具；下一次模型请求不会再看到它们。",
+    "mcp.manage.removed-offline": "已移除配置；下一次启动时不会加载该服务。"
   },
   "en": {
     "mcp.normalize-mcp-servers.mcp-json-must-contain": "mcp.json must contain an array.",
     "mcp.normalize-mcp-servers.mcp-json-entry-arg1": "In mcp.json, entry {{arg1}} has an invalid serverName. Use at most 32 letters, digits, underscores, or hyphens.",
     "mcp.normalize-mcp-servers.mcp-server-name-missing-url": "MCP {{serverName}} is missing url.",
-    "mcp.normalize-mcp-servers.mcp-server-name-missing-command": "MCP {{serverName}} is missing command."
+    "mcp.normalize-mcp-servers.mcp-server-name-missing-command": "MCP {{serverName}} is missing command.",
+    "mcp.manage.busy": "Another process is updating MCP configuration: {{path}}. Retry shortly.",
+    "mcp.manage.no-home": "No MCP data directory is available.",
+    "mcp.manage.duplicate": "An MCP server named {{name}} already exists. Configured or active names: {{names}}",
+    "mcp.manage.not-found": "No MCP server named {{name}} is configured.",
+    "mcp.manage.read-error": "Cannot read mcp.json: {{code}}. File: {{path}}",
+    "mcp.manage.save-error": "Cannot save MCP configuration: {{code}}",
+    "mcp.manage.audit-error": "Cannot write the MCP audit log; configuration was not changed.",
+    "mcp.manage.not-connected": "MCP server did not connect.",
+    "mcp.manage.visible": "Tools are refreshed now and will appear in the next model request tool list (no restart).",
+    "mcp.manage.unavailable": "Saved the configuration, but no tools are registered now. Tools only appear after a successful connection.",
+    "mcp.manage.next-start": "Probe succeeded. This standalone command has no live kernel; the tools will load on the next app start.",
+    "mcp.manage.removed": "Configuration removed and tools unloaded; the next model request will not see them.",
+    "mcp.manage.removed-offline": "Configuration removed; the server will not load on the next app start."
   }
 };

@@ -1,3 +1,4 @@
+import './host-peer-test-setup.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
@@ -10,7 +11,8 @@ import {guestWebTools} from '../src/guest-app.mjs';
 import {loadPermissionGuard} from '../src/permission-guard.mjs';
 import {createPluginHost} from '../src/plugins/host.mjs';
 import {createKernel} from '../src/runtime.mjs';
-import {parseBingHtml, parseSearchHtml} from '../plugins/web-search/index.mjs';
+
+const {parseBingHtml, parseSearchHtml}=await import('../plugins/web-search/index.mjs');
 import catalog from '../plugins/web-search/copy.mjs';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
@@ -79,7 +81,7 @@ try{
  assert.deepEqual(manifest.kinds,['tools']);
  assert.equal(manifest.scope,'both');
  assert.equal(manifest.defaultEnabled,false);
- assert.ok(pkg.files.includes('plugins/web-search/'));
+ assert.ok(!pkg.files.includes('plugins/web-search/'),'Web search remains in source, but not in the main tarball');
  assert.equal(host.state('web-search'),'disabled');
  const disabled={frontend:names(front()).sort(),backend:names(back()).sort()};
  console.log('DEFAULT_TOOLS',JSON.stringify(disabled));

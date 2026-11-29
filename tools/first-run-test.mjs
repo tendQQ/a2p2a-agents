@@ -68,7 +68,7 @@ try{
  assert.ok(!existsSync(join(home,'models.json')),'起点必须是空配置');
 
  // 向导问三项，然后正常跑一轮
- const result=await run(`${baseURL}\n向导模型\nsk-wizard-abcdefgh\n你好\n/exit\n`);
+ const result=await run(`s\ns\n${baseURL}\n向导模型\nsk-wizard-abcdefgh\ns\ns\n你好\n/exit\n`);
  assert.equal(result.code,0,`${result.err}\n${result.out}`);
  assert.match(result.out,/第一次使用/,'必须进入向导');
  assert.match(result.out,/接口地址/);
@@ -97,18 +97,20 @@ try{
  assert.ok(!/第一次使用/.test(again.out),'配好之后不应再进向导');
  assert.match(again.out,/向导之后的第一次回答/);
 
- // 空输入（直接回车）应当用默认值；没有密钥则必须明确报错，不许卡住
+ // All-skip (including the endpoint and both model roles) retains a local CLI.
  const blankHome=mkdtempSync(join(tmpdir(),'shen-first-blank-'));
  const blank=await new Promise((resolve,reject)=>{
-  const child=spawn(process.execPath,[join(here,'..','bin','shen.mjs')],{
+  const child=spawn(process.execPath,[join(here,'..','bin','shen.mjs'),'--cli'],{
    cwd:here,env:childEnv({SHEN_HOME:blankHome,SHEN_FORCE_WIZARD:'1',NO_COLOR:'1'}),
    stdio:['pipe','pipe','pipe'],windowsHide:true});
   let out='',err='';child.stdout.on('data',c=>out+=c);child.stderr.on('data',c=>err+=c);
   child.on('error',reject);child.on('close',code=>resolve({code,out,err}));
-  child.stdin.end('\n\n\n');
+  child.stdin.end('s\ns\ns\ns\ns\n/status\n/exit\n');
  });
- assert.notEqual(blank.code,0,'没有密钥必须失败');
- assert.match(blank.out+blank.err,/没有 API Key/);
+ assert.equal(blank.code,0,blank.err);
+ assert.match(blank.out,/本地命令仍可使用/);
+ assert.match(blank.out,/"已配置密钥数": 0/);
+ assert.ok(!existsSync(join(blankHome,'credentials.json')));
 
  console.log('shen first-run tests: OK');
 }finally{

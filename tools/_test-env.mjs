@@ -26,7 +26,7 @@ export function childEnv(overrides={}){
  const env={...process.env};
  for(const name of Object.keys(env))if(/^(?:SHEN|A2P2A)_/i.test(name))delete env[name];
  const anchor=process.env.SHEN_DSH_ANCHOR; // explicit test-only dependency override
- return {...env,SHEN_NO_BROWSER:'1',...(anchor?{SHEN_DSH_ANCHOR:anchor}:{}),...overrides};
+ return {...env,A2P2A_PLUGIN_INDEX_OFFLINE:'1',SHEN_NO_BROWSER:'1',...(anchor?{SHEN_DSH_ANCHOR:anchor}:{}),...overrides};
 }
 
 /** 这次从环境里摘掉了哪些名字（只用于在测试输出里说清楚，不参与运行）。 */

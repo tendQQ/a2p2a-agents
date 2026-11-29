@@ -1,10 +1,12 @@
+import './host-peer-test-setup.mjs';
 import assert from 'node:assert/strict';
 import {mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createKernel} from '../src/runtime.mjs';
 import {webPageTools} from '../src/web-tools.mjs';
-import {parseSearchHtml,parseBingHtml} from '../plugins/web-search/index.mjs';
+
+const {parseSearchHtml,parseBingHtml}=await import('../plugins/web-search/index.mjs');
 
 /** 基础联网：抓取工具要挂上、要拦内网；搜索解析器继续通过样本测试。 */
 const home=mkdtempSync(join(tmpdir(),'shen-webt-'));

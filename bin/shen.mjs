@@ -4,14 +4,16 @@
 // 找到 harness 自己，把命令打进自己的输入框，于是"自己打断自己"（用户踩过：一条 echo
 // 打进输入框触发了「⏹ 打断了上一轮（新输入优先）」）。一行，这类事故绝迹。
 process.title='A2P2A-CONSOLE';
-import {t} from '../src/i18n.mjs';
+import {language,normalizeLanguage,setLanguage,t} from '../src/i18n.mjs';
+import {holdHome,homeSelection,runHomeCommand} from '../src/home.mjs';
 import {createInterface} from 'node:readline/promises';
 import {existsSync,readFileSync} from 'node:fs';
 import {join,dirname,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {colors,ICON,banner} from '../src/theme.mjs';
-import {parsePluginSetting,showRuntimeConfig,validateConfigFile,validateConfigValue,HOME,loadConfig,saveConfig,configPath,loadConfigFile,writeConfigFile,CONFIG_DEFAULTS} from '../src/config.mjs';
-import {loadMcpServers,saveMcpServers,mcpPath,mergeMcpServers} from '../src/mcp.mjs';
+import {parsePluginSetting,showRuntimeConfig,validateConfigFile,validateConfigValue,HOME,loadConfig,saveConfig,configPath,loadConfigFile,writeConfigFile,CONFIG_DEFAULTS,initLanguage} from '../src/config.mjs';
+import {loadMcpServers,mcpPath,mergeMcpServers} from '../src/mcp.mjs';
+import {mcpManagement} from '../src/mcp-management.mjs';
 import {ensureRegistry,loadRegistry,listModels,addModel,updateModel,removeModel,useModel,saveKey,loadKeys,applyKeys,resolveModel,rememberHome} from '../src/models.mjs';
 import {loadPresets,addPreset,removePreset,ensureDefaultPresets,resolvePreset} from '../src/presets.mjs';
 import {pickModelId,wizardAddModel,wizardUpdateModel} from '../src/model-wizard.mjs';
@@ -31,11 +33,16 @@ import {createWatchdog} from '../src/watchdog.mjs';
 import {runTriggerCommand} from '../src/trigger-command.mjs';
 import {createEffects} from '../src/effects.mjs';
 import {createPluginHost,discoverPlugins} from '../src/plugins/host.mjs';
-import {setPluginState} from '../src/plugins/store.mjs';
+import {loadState,setPluginState} from '../src/plugins/store.mjs';
+import {runPluginInstallCommand} from '../src/plugins/install-command.mjs';
+import {createPluginIndex} from '../src/plugins/market-index.mjs';
+import {createPluginMarket,formatMarket,marketDescription,marketDetails} from '../src/plugins/market.mjs';
 import {wipeHome,wipeSummary} from '../src/wipe.mjs';
 import {stopAll} from '../src/stop.mjs';
 import {armExitWatchdog} from '../src/exit-guard.mjs';
 
+initLanguage();
+const homeSelectionAtStartup=homeSelection();
 const args=process.argv.slice(2);
 let forcedMode;
 while(args[0]==='--cli'||args[0]==='--headless'){
@@ -54,10 +61,11 @@ const ROOT=join(dirname(fileURLToPath(import.meta.url)),'..');
 // r20：来源按通道+轮号传递，叙述器签名保持原样；收尾删除。
 const turnSource=new Map();
 /** 插件状态的中文口径（docs/PLUGIN.md §1）：缺什么就说什么，不许假装成功。 */
-const PLUGIN_STATE_LABEL={
- ready:t('cli.plugin-state-label.ready'),disabled:t('cli.plugin-state-label.disabled'),not_configured:t('cli.plugin-state-label.configured'),unsupported:t('cli.plugin-state-label.unsupported-platform'),
- missing_runtime:t('cli.plugin-state-label.missing-runtime'),denied:t('cli.plugin-state-label.permission-denied'),broken:t('cli.plugin-state-label.broken'),starting:t('cli.plugin-state-label.starting'),unknown:t('cli.plugin-state-label.unknown-state'),
+const pluginStateKeys={
+ ready:'cli.plugin-state-label.ready',disabled:'cli.plugin-state-label.disabled',not_configured:'cli.plugin-state-label.configured',unsupported:'cli.plugin-state-label.unsupported-platform',
+ missing_runtime:'cli.plugin-state-label.missing-runtime',denied:'cli.plugin-state-label.permission-denied',broken:'cli.plugin-state-label.broken',starting:'cli.plugin-state-label.starting',unknown:'cli.plugin-state-label.unknown-state',
 };
+const stateLabel=state=>Object.hasOwn(pluginStateKeys,state)?t(pluginStateKeys[state]):state;
 function pluginIcon(state){
  if(state==='ready')return paint.ok('●');
  if(state==='broken')return paint.bad('✖');
@@ -69,6 +77,18 @@ function pluginIcon(state){
 let globalShutdown=null;
 let rl=null;
 const inputStop=new AbortController();
+const market=createPluginMarket({root:ROOT,home:HOME,signal:inputStop.signal,
+ index:createPluginIndex({root:ROOT,home:HOME,signal:inputStop.signal})});
+const printMarket=chunk=>process.stdout.write(chunk);
+async function marketCommand(rest,emit=printMarket){
+ if(rest[0]==='install'){
+  if(rest.length!==2)throw new Error(t('market.install-usage'));
+  return market.install(rest[1],{write:line=>emit(line+'\n'),warn:line=>emit(line+'\n')});
+ }
+ await market.refresh();
+ emit(formatMarket(market.snapshot()));
+ return 0;
+}
 function openTerminal(){
  if(!rl&&process.stdin.isTTY)rl=createInterface({input:process.stdin,output:process.stdout});
  return rl;
@@ -100,19 +120,46 @@ function stripQuotes(value){
  if(trimmed.length>=2&&((trimmed.startsWith('"')&&trimmed.endsWith('"'))||(trimmed.startsWith('\'')&&trimmed.endsWith('\''))))return trimmed.slice(1,-1);
  return text;
 }
-async function ask(question){
- if(rl)return stripQuotes(await rl.question(question,{signal:inputStop.signal}));
- const answer=(await nextLine())??'';
+async function ask(question,{secret=false,signal=inputStop.signal}={}){
+ if(rl){
+  if(!secret)return stripQuotes(await rl.question(question,{signal}));
+  // Use the same readline cursor, with its output detached until the answer is consumed.
+  const output=rl.output;
+  const rawForSecret=!rl.terminal&&!process.stdin.isRaw;
+  process.stdout.write(question);
+  rl.output=null;
+  if(rawForSecret)process.stdin.setRawMode(true);
+  try{return stripQuotes(await rl.question('',{signal}));}
+  finally{
+   if(rl.terminal&&rl.line){
+    rl.write(null,{ctrl:true,name:'e'});
+    rl.write(null,{ctrl:true,name:'u'});
+   }
+   if(rawForSecret)process.stdin.setRawMode(false);
+   rl.output=output;
+   process.stdout.write('\n');
+  }
+ }
+ const answer=(await nextLine(signal))??'';
  process.stdout.write(question+'\n');
  return stripQuotes(answer);
 }
 /** 逐行取管道输入：和 ask() 共用一个游标，免得读串行。 */
-async function nextLine(){
- if(rl||inputStop.signal.aborted)return null;
+async function nextLine(signal=inputStop.signal){
+ if(rl||signal.aborted)return null;
  pipedInit();
  if(pipedQueue.length)return pipedQueue.shift();
  if(pipedDone)return null;
- return new Promise(resolve=>pipedWaiters.push(resolve));
+ return new Promise(resolve=>{
+  const deliver=line=>{signal.removeEventListener('abort',abort);resolve(line);};
+  const abort=()=>{
+   const index=pipedWaiters.indexOf(deliver);
+   if(index>=0)pipedWaiters.splice(index,1);
+   deliver(null);
+  };
+  pipedWaiters.push(deliver);
+  signal.addEventListener('abort',abort,{once:true});
+ });
 }
 /** 能不能问用户：真终端，或者显式打开（自动化测试用）。 */
 function interactive(){return Boolean(rl)||process.env.SHEN_FORCE_WIZARD==='1';}
@@ -128,42 +175,286 @@ async function testConnection({baseURL,model,apiKey}){
  }catch{return false;}
 }
 
-async function ensureConfigured({force=false,firstRun=false}={}){
+// Keep /exit and /quit usable when an optional setup prompt is open.
+const setupQuit=Symbol('setup quit');
+const setupWaitMs=120_000;
+const setupSkip=Symbol('setup skip');
+async function setupAnswer(question,{skip=false,secret=false,signal}={}){
+ const answer=(await ask(question,{secret,signal})).trim();
+ const command=answer.toLowerCase();
+ if(['q','/exit','/quit'].includes(command))throw setupQuit;
+ if(skip&&command==='s')throw setupSkip;
+ return answer;
+}
+
+async function setupYes(question,{defaultYes=false}={}){
+ while(true){
+  const answer=(await setupAnswer(question)).toLowerCase();
+  if(answer==='y'||answer==='yes')return 'yes';
+  if(answer==='s')return 'skip';
+  if(!answer)return defaultYes?'default':'no';
+  if(answer==='n'||answer==='no')return 'no';
+  process.stdout.write(t('cli.setup.invalid-yes-no'));
+ }
+}
+
+async function setupModelRole(role,defaultId,skipId){
+ while(true){
+  const {items}=listModels(HOME);
+  for(const [index,{id,label,model}] of items.entries()){
+   process.stdout.write(t('cli.setup.model-row',{number:index+1,id,label,model}));
+  }
+  const answer=(await setupAnswer(t('cli.setup.choose-model',{id:defaultId}))).toLowerCase();
+  if(answer==='add'){
+   try{
+    await addModelInteractive({},undefined,{wizard:true,ask:(question,options)=>setupAnswer(question,{skip:true,...options})});
+   }catch(error){
+    if(error===setupQuit)throw error;
+    if(error!==setupSkip)process.stdout.write(t('cli.main.error-arg1',{arg1:error.message}));
+   }
+   continue;
+  }
+  const id=!answer?defaultId:answer==='s'?skipId:/^[0-9]+$/.test(answer)?items[Number(answer)-1]?.id:null;
+  if(!id){
+   process.stdout.write(t('cli.setup.invalid-model',{count:items.length}));
+   continue;
+  }
+  const next=useModel(HOME,id,role);
+  process.stdout.write(t('cli.model-command.arg1-now-uses-arg2',{
+   arg1:t(role==='backend'?'cli.model-command.backend':'cli.model-command.frontend'),arg2:next[role],
+  }));
+  return next[role];
+ }
+}
+
+function setupPluginRows(){
+ const {plugins}=discoverPlugins({root:ROOT,home:HOME});
+ const {rows:available}=market.snapshot();
+ const rows=new Map(available.map(row=>[row.id,{id:row.id,marketRow:row,manifest:row,installed:false}]));
+ for(const [id,row] of plugins)rows.set(id,{...rows.get(id),...row,installed:true});
+ return [...rows.values()].sort((a,b)=>a.id.localeCompare(b.id));
+}
+
+function setupPluginState(row,settings){
+ if(!row.installed)return 'uninstalled';
+ return (settings[row.id]?.enabled??row.manifest.defaultEnabled)?'enabled':'disabled';
+}
+
+function printSetupPlugin(row,state){
+ const key=`cli.setup.capability.${row.id}`;
+ const localized=t(key);
+ process.stdout.write(t('cli.setup.plugin-row',{
+  id:row.id,description:row.marketRow?`${marketDescription(row.marketRow)} ${marketDetails(row.marketRow)}`:(localized===key?(row.manifest.description||row.manifest.name):localized),
+  state:t(`cli.setup.state-${state}`),
+ }));
+}
+
+const setupPluginKeys={
+ 'web-search':{env:'SHEN_API_KEY',prompt:'cli.setup.search-key',missing:'cli.setup.search-missing'},
+ 'vision-gemini':{env:'SHEN_GEMINI_KEY',prompt:'cli.setup.gemini-key',missing:'cli.setup.gemini-missing'},
+};
+const hasSetupKey=env=>Boolean(String(process.env[env]??'').trim()||String(loadKeys(HOME)[env]??'').trim());
+
+async function setupPluginCredential(id,{env,prompt,missing}){
+ if(hasSetupKey(env)){
+  process.stdout.write(t('cli.setup.key-reused',{id}));
+  return '';
+ }
+ const signal=AbortSignal.any([inputStop.signal,AbortSignal.timeout(setupWaitMs)]);
+ let key;
+ try{
+  key=await setupAnswer(t(prompt),{secret:true,signal,skip:true});
+  if(signal.aborted)process.stdout.write(t('cli.setup.key-timeout',{id}));
+ }catch(error){
+  if(error===setupQuit||inputStop.signal.aborted)throw error;
+  if(error!==setupSkip&&!signal.aborted)throw error;
+  if(signal.aborted)process.stdout.write(t('cli.setup.key-timeout',{id}));
+ }
+ if(!key)return t(missing);
+ saveKey(HOME,env,key);
+ process.stdout.write(t('cli.setup.key-saved',{id}));
+ return '';
+}
+
+async function selectSetupPlugin(row,{settings,restart,followups}){
+ try{
+  const state=setupPluginState(row,settings);
+  if(!row.installed){
+   if(!row.marketRow||await market.install(row.id,{reviewed:row.marketRow,preview:false})!==0){
+    followups.set(row.id,t('cli.setup.plugin-install-failed'));
+    return false;
+   }
+   row.installed=true;
+  }
+  const credential=setupPluginKeys[row.id];
+  if(credential){
+   try{followups.set(row.id,await setupPluginCredential(row.id,credential));}
+   catch(error){
+    if(error===setupQuit||inputStop.signal.aborted)throw error;
+    process.stdout.write(t('cli.setup.key-error',{id:row.id}));
+    followups.set(row.id,t(credential.missing));
+   }
+  }
+  if(row.id==='desktop-win')process.stdout.write(t('cli.setup.desktop-selected'));
+  if(row.id==='code-search')process.stdout.write(t('cli.setup.ripgrep'));
+  if(state!=='enabled'){
+   settings[row.id]=setPluginState(HOME,row.id,{enabled:true});
+   restart.push(row.id);
+  }
+  return true;
+ }catch(error){
+  if(error===setupQuit||inputStop.signal.aborted)throw error;
+  if(error===setupSkip)return false;
+  process.stdout.write(t('cli.main.error-arg1',{arg1:error.message}));
+  process.stdout.write(t('cli.setup.plugin-config-failed',{id:row.id}));
+  followups.set(row.id,t('cli.setup.plugin-config-needed'));
+  return false;
+ }
+}
+
+async function setupChannels(rows,summary,{setUiEnabled,connectWechat,wechatConnected}){
+ const ui=rows.find(row=>row.id==='ui-web');
+ const wechat=rows.find(row=>row.id==='connector-wechat');
+ if(ui){
+  const state=setupPluginState(ui,summary.settings);
+  printSetupPlugin(ui,state);
+  if(!ui.installed&&ui.marketRow)printMarket(market.preview(ui.marketRow)+'\n');
+  const answer=await setupYes(t(state==='enabled'?'cli.setup.ui-default-on':'cli.setup.ui-default-off'),{defaultYes:state==='enabled'});
+  if(answer==='skip')return;
+  // Enter preserves the existing default; only an explicit yes/no changes it.
+  if(answer==='no'&&state==='enabled'){
+   summary.settings[ui.id]=setPluginState(HOME,ui.id,{enabled:false});
+   await setUiEnabled?.(false);
+  }else if(answer==='yes'&&state!=='enabled'){
+   if(await selectSetupPlugin(ui,summary))await setUiEnabled?.(true);
+  }
+ }
+ if(!wechat)return;
+ printSetupPlugin(wechat,setupPluginState(wechat,summary.settings));
+ if(!wechat.installed&&wechat.marketRow)printMarket(market.preview(wechat.marketRow)+'\n');
+ const answer=await setupYes(wechat.installed||wechat.marketRow?t('cli.setup.install-wechat'):t('market.wechat-unavailable'));
+ if(answer==='yes'&&!wechat.installed&&!wechat.marketRow){
+  process.stdout.write(t('market.not-listed',{id:wechat.id})+'\n');
+  return;
+ }
+ if(answer!=='yes')return;
+ const wasInstalled=wechat.installed;
+ if(!await selectSetupPlugin(wechat,summary))return;
+ if(!wasInstalled){
+  summary.followups.set(wechat.id,t('cli.setup.wechat-after-restart'));
+  return;
+ }
+ if(wechatConnected?.()){
+  summary.restart=summary.restart.filter(id=>id!==wechat.id);
+  return;
+ }
+ const login=await setupYes(t('cli.setup.connect-wechat'));
+ if(login==='yes'&&rl){
+  if(await connectWechat?.()){
+   summary.restart=summary.restart.filter(id=>id!==wechat.id);
+   return;
+  }
+ }else if(login==='yes')process.stdout.write(t('cli.setup.wechat-terminal-required'));
+ summary.followups.set(wechat.id,t('cli.setup.wechat-login-needed'));
+}
+
+async function setupPlugins(rows,summary){
+ for(const row of rows)printSetupPlugin(row,setupPluginState(row,summary.settings));
+ for(const row of rows){
+  if(row.marketRow&&!row.marketRow.supported)continue;
+  if(!row.installed&&row.marketRow)printMarket(market.preview(row.marketRow)+'\n');
+  const answer=await setupYes(row.installed?t('cli.setup.enable-plugin',{id:row.id}):t('market.confirm',{id:row.id})+' [y/N/s/q] ');
+  if(answer==='skip')break;
+  if(answer==='yes')await selectSetupPlugin(row,summary);
+ }
+}
+
+function printSetupSummary(rows,{restart,followups}){
+ const settings=loadState(HOME).plugins;
+ const enabled=[],disabled=[];
+ for(const row of rows)(setupPluginState(row,settings)==='enabled'?enabled:disabled).push(row.id);
+ for(const id of enabled){
+  const credential=setupPluginKeys[id];
+  if(!followups.has(id)&&credential&&!hasSetupKey(credential.env))followups.set(id,t(credential.missing));
+ }
+ const names=ids=>ids.join(', ')||t('cli.plugin.none');
+ process.stdout.write(t('cli.setup.plugin-summary',{
+  enabled:names(enabled),disabled:names(disabled),restart:names(restart),
+ }));
+ for(const [id,detail] of followups)if(detail)process.stdout.write(t('cli.setup.followup',{id,detail}));
+}
+
+async function ensureConfigured({force=false,firstRun=false,connectWechat,wechatConnected,setUiEnabled}={}){
  const registry=listModels(HOME);
  const front=registry.items.find(item=>item.id===registry.frontend)||registry.items[0]||null;
- const hasKey=Boolean(front&&(loadKeys(HOME)[front.apiKeyEnv]||process.env[front.apiKeyEnv]));
+ const savedKey=front&&(loadKeys(HOME)[front.apiKeyEnv]||process.env[front.apiKeyEnv]);
+ const hasKey=Boolean(savedKey);
  if(!force&&hasKey)return registry;
 
- // 非交互环境（管道/脚本/CI）绝不能停在向导里等输入：直接说清楚怎么配
- if(!interactive()){
-  throw new Error(t('cli.ensure-configured.no-usable-model-configured', {HOME: `${HOME}`}));
- }
+ // 管道/CI 不读 stdin。SHEN_FORCE_WIZARD 是既有的测试入口。
+ if(!interactive())throw new Error(t('cli.ensure-configured.no-usable-model-configured',{HOME}));
 
- const defaults=loadConfig();
  if(firstRun)process.stdout.write(t('cli.ensure-configured.welcome-first-time-here'));
  else if(front&&hasKey)process.stdout.write(t('cli.ensure-configured.reconfiguring-current-model-press'));
- else if(front)process.stdout.write(t('cli.ensure-configured.current-model-arg1-has', {arg1: `${front.id}`}));
+ else if(front)process.stdout.write(t('cli.ensure-configured.current-model-arg1-has',{arg1:front.id}));
  else process.stdout.write(t('cli.ensure-configured.first-take-minute-configure'));
+ process.stdout.write(t('cli.setup.controls'));
 
- const baseURL=(await ask(t('cli.base-url.endpoint-url-enter-default', {arg1: `${front?.baseURL||defaults.baseURL}`}))).trim()||front?.baseURL||defaults.baseURL;
- const modelName=(await ask(t('cli.model-name.model-name-enter-default', {arg1: `${front?.model||defaults.model}`}))).trim()||front?.model||defaults.model;
- const apiKey=(await ask(t('cli.api-key.api-key-stored-only'))).trim();
- if(!apiKey)throw new Error(t('cli.ensure-configured.api-key-required-run'));
+ const id=front?.id||'main';
+ try{
+  void market.refresh();
+  const channels=setupPluginRows().filter(row=>row.id==='ui-web'||row.id==='connector-wechat');
+  // Keep the optional WeChat prompt for installations already using this connector.
+  // The public index has no downloadable WeChat entry.
+  const channelRows=channels.some(row=>row.id==='connector-wechat')?channels:[...channels,{id:'connector-wechat',manifest:{},installed:false}];
+  const isChannel=row=>row.id==='ui-web'||row.id==='connector-wechat'||row.manifest.kinds?.includes('channel');
+  const summary={settings:loadState(HOME).plugins,restart:[],followups:new Map()};
+  process.stdout.write(t('cli.setup.step-channels'));
+  await setupChannels(channelRows,summary,{setUiEnabled,connectWechat,wechatConnected});
+  process.stdout.write(t('cli.setup.step-plugins'));
+  const plugins=setupPluginRows();
+  await setupPlugins(plugins.filter(row=>!isChannel(row)),summary);
+  printSetupSummary(plugins,summary);
 
- process.stdout.write(t('cli.ensure-configured.testing-connection'));
- const ok=await testConnection({baseURL,model:modelName,apiKey});
- process.stdout.write(ok?t('cli.ensure-configured.ok'):t('cli.ensure-configured.failed-settings-will-still'));
+  process.stdout.write(t('cli.setup.step-model'));
+  const defaults=loadConfig();
+  try{
+   const urlDefault=front?.baseURL||defaults.baseURL;
+   const nameDefault=front?.model||defaults.model;
+   const baseURL=(await setupAnswer(t('cli.base-url.endpoint-url-enter-default',{arg1:urlDefault}),{skip:true}))||urlDefault;
+   const modelName=(await setupAnswer(t('cli.model-name.model-name-enter-default',{arg1:nameDefault}),{skip:true}))||nameDefault;
+   const keyPrompt=t(hasKey?'cli.setup.keep-key':'cli.setup.key-or-local');
+   const apiKey=(await setupAnswer(keyPrompt,{skip:true,secret:true}))||savedKey;
+   if(!apiKey)throw setupSkip;
 
- const id=front?front.id:'main';
- if(front)updateModel(HOME,id,{baseURL,model:modelName});
- else addModel(HOME,{id:'main',label:'默认',baseURL,model:modelName});
- const entry=resolveModel(HOME,id);
- saveKey(HOME,entry.apiKeyEnv,apiKey);
- const after=loadRegistry(HOME);
- if(!after.frontend)useModel(HOME,id,'frontend');
- if(!after.backend)useModel(HOME,id,'backend');
- if(!ok)process.stdout.write(t('cli.ensure-configured.use-model-test-diagnose'));
- return loadRegistry(HOME);
+   process.stdout.write(t('cli.ensure-configured.testing-connection'));
+   const ok=await testConnection({baseURL,model:modelName,apiKey});
+   process.stdout.write(ok?t('cli.ensure-configured.ok'):t('cli.ensure-configured.failed-settings-will-still'));
+   if(front)updateModel(HOME,id,{baseURL,model:modelName});
+   else addModel(HOME,{id,label:t('cli.setup.default-model-label'),baseURL,model:modelName});
+   saveKey(HOME,resolveModel(HOME,id).apiKeyEnv,apiKey);
+   const after=loadRegistry(HOME);
+   if(!after.frontend)useModel(HOME,id,'frontend');
+   if(!after.backend)useModel(HOME,id,'backend');
+   if(!ok)process.stdout.write(t('cli.ensure-configured.use-model-test-diagnose'));
+  }catch(error){if(error!==setupSkip)throw error;}
+
+  // Keep the normal local CLI commands available even when no provider is configured.
+  if(!ensureRegistry(HOME,{baseURL:defaults.baseURL,model:defaults.model}).items.length){
+   addModel(HOME,{id,label:t('cli.setup.default-model-label'),baseURL:defaults.baseURL,model:defaults.model});
+  }
+  process.stdout.write(t('cli.setup.step-frontend'));
+  const frontend=await setupModelRole('frontend',id,registry.frontend||id);
+  process.stdout.write(t('cli.setup.step-backend'));
+  await setupModelRole('backend',frontend,firstRun?frontend:(registry.backend||frontend));
+  const selected=resolveModel(HOME,loadRegistry(HOME).frontend);
+  if(selected&&!hasSetupKey(selected.apiKeyEnv))process.stdout.write(t('cli.setup.local-only'));
+  return loadRegistry(HOME);
+ }catch(error){
+  if(error!==setupQuit)throw error;
+  process.stdout.write(t('cli.setup.exited'));
+  return null;
+ }
 }
 
 /** 第一次配好之后给一段上手提示。 */
@@ -240,7 +531,7 @@ function assertConfigType(key,value){
  if(got!==wanted)throw new Error(t('cli.assert-config-type.key-must-wanted-got', {key: `${key}`, wanted: `${wanted}`, got: `${got}`, arg4: `${JSON.stringify(value)}`}));
 }
 function showConfig(write){
- const effective=showRuntimeConfig();
+ const effective={...showRuntimeConfig(),language};
  const file=loadConfigFile();
  write(t('cli.show-config.arg1-configuration-marks-values', {arg1: `${configPath()}`}));
  for(const [key,value] of Object.entries(effective).sort()){
@@ -255,90 +546,104 @@ function runConfigCommand(args,write){
  if(!sub||sub==='list'){showConfig(write);return;}
  if(sub==='set'){
   if(!key||!rest.length)throw new Error(t('cli.run-config-command.usage-config-set-key'));
-  const value=coerceConfigValue(rest.join(' '));
+   let value=coerceConfigValue(rest.join(' '));
+   if(key==='language')value=normalizeLanguage(value);
   assertConfigType(key,value);
   const next=configSetPath(loadConfigFile(),key,value);
   validateConfigFile(next);
   writeConfigFile(next);
-  write(t('cli.run-config-command.key-arg2-saved-arg3', {key: `${key}`, arg2: `${JSON.stringify(configGet(showRuntimeConfig(),key))}`, arg3: `${configPath()}`}));
+   if(key==='language')setLanguage(value);
+  write(t('cli.run-config-command.key-arg2-saved-arg3', {key: `${key}`, arg2: `${JSON.stringify(key==='language'?language:configGet(showRuntimeConfig(),key))}`, arg3: `${configPath()}`}));
   return;
  }
  if(sub==='unset'){
   if(!key)throw new Error(t('cli.run-config-command.usage-config-unset-key'));
   writeConfigFile(configUnsetPath(loadConfigFile(),key));
-  const now=configGet(showRuntimeConfig(),key);
+   if(key==='language')initLanguage();
+   const now=key==='language'?language:configGet(showRuntimeConfig(),key);
   const fallback=configGet(CONFIG_DEFAULTS,key);
   write(t('cli.run-config-command.removed-file-key-effective', {key: `${key}`, arg2: `${JSON.stringify(now)}`, arg3: `${!Object.prototype.hasOwnProperty.call(loadConfigFile(),key)&&fallback!==undefined?t('cli.run-config-command.reverted-default-arg1', {arg1: `${JSON.stringify(fallback)}`}):''}`}));
   return;
  }
  throw new Error(t('cli.run-config-command.unknown-config-subcommand-sub', {sub: `${sub}`}));
 }
-function mcpLine(row){
- return row.transport==='stdio'
-  ?`${row.serverName} · stdio · ${row.command} ${(row.args||[]).join(' ')}`.trim()
-  :`${row.serverName} · ${row.transport} · ${row.url}`;
-}
 function loadLocalMcp(write){
  try{return loadMcpServers(HOME);}
  catch(error){
-  write(t('cli.mcp-servers.config-error',{message:error.message})+'\n');
+  write(t('cli.mcp-servers.config-error',{message:error.code??'invalid JSON/config'})+'\n');
   return null;
  }
 }
-function showRegisteredMcp(servers,write){
+function showRegisteredMcp(servers,write,statuses=[]){
  if(!servers.length){write(t('cli.mcp-servers.empty')+'\n');return;}
  const names=servers.map(row=>`${row.serverName} (${row.transport??'stdio'})`).join(', ');
  write(t('cli.mcp-servers.registered',{count:servers.length,names})+'\n');
+ for(const row of statuses)write(`  ${row.serverName} · ${row.state}${row.reason?` — ${row.reason}`:''}\n`);
 }
-function runMcpCommand(args,write){
+async function runMcpCommand(args,write,kernel=null){
  const [sub,name,...rest]=args;
  const file=mcpPath(HOME);
- let list=[];
- try{list=loadMcpServers(HOME);}
- catch(error){
-  // 坏文件当**错误**抛（脚本里要拦得住）；提示修哪个文件
-  throw new Error(t('cli.run-mcp-command.cannot-read-mcp-json', {arg1: `${error.message}`, file: `${file}`}));
- }
+ const manage=mcpManagement({home:HOME,kernel,source:'slash'});
  if(!sub||sub==='list'){
+  const {servers}=manage.list();
   write(`${file}\n`);
-  if(!list.length)write(t('cli.run-mcp-command.no-user-mcp-servers'));
-  for(const row of list)write(`  ${mcpLine(row)}\n`);
+  if(!servers.length)write(t('cli.run-mcp-command.no-user-mcp-servers'));
+  for(const row of servers)write(`  ${row.serverName} · ${row.transport} · ${row.state} · ${row.toolCount}\n`);
   write(t('cli.run-mcp-command.usage-mcp-add-name'));
   return;
  }
  if(sub==='path'){write(`${file}\n`);return;}
  if(sub==='add'){
   if(!name)throw new Error(t('cli.run-mcp-command.usage-mcp-add-name.2'));
-  if(list.some(row=>row.serverName===name))throw new Error(t('cli.run-mcp-command.mcp-server-named-arg1', {arg1: `${name}`, arg2: `${name}`}));
-  const urlAt=rest.indexOf('--url');
-  const stdioAt=rest.indexOf('--stdio');
+  const [mode,value,...tail]=rest;
   let entry;
-  if(urlAt>=0){
-   const url=rest[urlAt+1];
-   if(!url)throw new Error(t('cli.run-mcp-command.provide-address-after-url'));
-   entry={serverName:name,transport:'streamable-http',url};
-  }else if(stdioAt>=0){
-   const [command,...argv]=rest.slice(stdioAt+1);
-   if(!command)throw new Error(t('cli.run-mcp-command.provide-command-after-stdio'));
-   entry={serverName:name,transport:'stdio',command,args:argv};
-  }else{
-   throw new Error(t('cli.run-mcp-command.specify-either-stdio-url'));
-  }
-  try{saveMcpServers(HOME,[...list,entry]);}
-  catch(error){throw new Error(t('cli.run-mcp-command.cannot-save-mcp-configuration', {arg1: `${error.message}`}));}
-  write(t('cli.run-mcp-command.added-arg1', {arg1: `${mcpLine({...entry,args:entry.args||[]})}`}));
-  write(t('cli.run-mcp-command.kernel-connects-mcp-startup'));
+  if(mode==='--url'){
+   if(!value||tail.length)throw new Error(t('cli.run-mcp-command.provide-address-after-url'));
+   entry={serverName:name,transport:'http',url:value};
+  }else if(mode==='--stdio'){
+   if(!value)throw new Error(t('cli.run-mcp-command.provide-command-after-stdio'));
+   const args=[],env=Object.create(null);
+   let cwd;
+   for(let i=0;i<tail.length;i++){
+    const token=tail[i];
+    if(token==='--'){args.push(...tail.slice(i+1));break;}
+    if(token==='--env'){
+     const assignment=tail[++i]??'',eq=assignment.indexOf('=');
+     if(eq<1||!/^[A-Za-z_][A-Za-z0-9_]*$/.test(assignment.slice(0,eq)))throw Error(t('cli.run-mcp-command.bad-env'));
+     env[assignment.slice(0,eq)]=assignment.slice(eq+1);
+    }else if(token==='--cwd'){
+     cwd=tail[++i];
+     if(!cwd||cwd.startsWith('--'))throw Error(t('cli.run-mcp-command.bad-cwd'));
+    }else args.push(token);
+   }
+   entry={serverName:name,transport:'stdio',command:value,args,env,cwd:cwd&&resolve(cwd)};
+  }else throw new Error(t('cli.run-mcp-command.specify-either-stdio-url'));
+  const result=await manage.add(entry);
+  if(!result.stored)throw Error(result.error);
+  write(t('cli.run-mcp-command.added-arg1',{arg1:result.serverName}));
+  if(result.ok){
+   write(t('cli.run-mcp-command.test-result',{name:result.serverName,count:result.tools.length,elapsedMs:result.elapsedMs})+'\n');
+   for(const tool of result.tools)write(`  ${JSON.stringify(tool)}\n`);
+  }else write(`${result.error}\n`);
+  write(`${result.visibility}\n`);
+  return;
+ }
+ if(sub==='test'){
+  if(!name||rest.length)throw Error(t('cli.run-mcp-command.usage-test'));
+  const result=await manage.test({serverName:name});
+  if(!result.ok)throw Error(result.error);
+  write(t('cli.run-mcp-command.test-result',{name:result.serverName,count:result.tools.length,elapsedMs:result.elapsedMs})+'\n');
+  for(const tool of result.tools)write(`  ${JSON.stringify(tool)}\n`);
   return;
  }
  if(sub==='remove'){
-  if(!name)throw new Error(t('cli.run-mcp-command.usage-mcp-remove-name'));
-  const next=list.filter(row=>row.serverName!==name);
-  if(next.length===list.length)throw new Error(t('cli.run-mcp-command.no-mcp-server-named', {name: `${name}`}));
-  saveMcpServers(HOME,next);
-  write(t('cli.run-mcp-command.removed-name-takes-effect', {name: `${name}`}));
+  if(!name)throw Error(t('cli.run-mcp-command.usage-mcp-remove-name'));
+  const result=await manage.remove({serverName:name});
+  if(!result.ok)throw Error(result.error);
+  write(`${result.visibility}\n`);
   return;
  }
- throw new Error(t('cli.run-mcp-command.unknown-mcp-subcommand-sub', {sub: `${sub}`}));
+ throw Error(t('cli.run-mcp-command.unknown-mcp-subcommand-sub',{sub}));
 }
 
 // ── 人格：官方标准人格 = 三份文档（身份与用户 / 行为规则 / 代码铁律），前两份你可改 ──
@@ -389,6 +694,8 @@ function help(write){
   ['/model',t('cli.help.model')],
   ['/plugins',t('cli.help.plugins')],
   ['/config',t('cli.help.config')],
+  ['/lang',t('cli.lang.help')],
+  ['/home',t('cli.home.help')],
   ['/persona',t('cli.help.persona')],
   ['/mcp',t('cli.help.mcp')],
   ['/mcp-servers',t('cli.help.mcp-servers')],
@@ -426,6 +733,7 @@ function help(write){
 function wechatCommandRefusal(cmd,rest){
  if(cmd==='/settings'||cmd==='/设置')return t('cli.wechat-command-refusal.settings-require-keyboard-navigation');
  if(cmd==='/setup')return t('cli.wechat-command-refusal.setup-asks-interactive-questions');
+ if((cmd==='/plugins'||cmd==='/插件')&&rest[0]==='install')return t('market.terminal-only');
  if(cmd==='/models'||cmd==='/model')return t('cli.wechat-command-refusal.adding-removing-updating-models');
  if(cmd==='/wechat'&&(rest[0]||'status')==='login')return t('cli.wechat-command-refusal.qr-login-opens-browser');
  if(cmd==='/exit'||cmd==='/quit')return t('cli.wechat-command-refusal.exit-available-only-terminal');
@@ -449,7 +757,16 @@ function formatTaskDetail(task){
  return lines.join('\n')+'\n';
 }
 
-const MODEL_HELP=t('cli.model-help.model-management-local-configuration');
+const modelHelp=()=>t('cli.model-help.model-management-local-configuration');
+
+function runLanguageCommand(args,write){
+ if(!args.length){write(t('cli.lang.current',{language}));return;}
+ if(args.length!==1)throw new Error(t('cli.lang.invalid',{value:args.join(' ')}));
+ const next=normalizeLanguage(args[0]);
+ writeConfigFile({...loadConfigFile(),language:next});
+ setLanguage(next);
+ write(t('cli.lang.changed',{language}));
+}
 
 /** 按空白切词，但引号里的整段算一个词，并且去掉引号本身。 */
 function tokenize(text){
@@ -519,8 +836,10 @@ async function pickModel(registry,question){
 }
 
 /** 一步步问着加一个模型（wizard=true 才逐项问）。 */
-async function addModelInteractive(registry,patch,id,opts={}){
- return wizardAddModel({home:HOME,io:menuIo(),patch,id,wizard:opts.wizard===true});
+async function addModelInteractive(patch,id,opts={}){
+ const io=menuIo();
+ if(opts.ask)io.ask=opts.ask;
+ return wizardAddModel({home:HOME,io,patch,id,wizard:opts.wizard===true});
 }
 
 /** 一步步问着改一个模型（wizard=true 才逐项问）。 */
@@ -584,7 +903,7 @@ async function modelCommand(sub,rest){
    process.stdout.write(t('cli.model-command.incomplete-arguments-prompt-input'));
    return;
   }
-  await addModelInteractive(loadRegistry(HOME),patch,positional[0],{wizard:interactive()&&!essentialsGiven});
+  await addModelInteractive(patch,positional[0],{wizard:interactive()&&!essentialsGiven});
   return;
  }
  if(sub==='update'){
@@ -641,7 +960,7 @@ async function modelCommand(sub,rest){
   return;
  }
  if(sub==='list'||sub===undefined)return;
- process.stdout.write(MODEL_HELP);
+ process.stdout.write(modelHelp());
 }
 
 /** 参数给全时的直接改（命令行/脚本用），不回显密钥。 */
@@ -675,7 +994,7 @@ async function openSettings({kernel=null,plugins=null}={}){
  try{
   await runSettings({
    home:HOME,io:menuIo(),knowledge:localKnowledge,wechat:wechatApi,probe:testModel,
-   pluginsApi:plugins?{list:plugins.list,enable:plugins.enable}:null,
+   pluginsApi:plugins?{list:plugins.list,enable:plugins.enable,market}:null,
    presetsApi:{list:()=>loadPresets(HOME),add:args=>addPreset(HOME,args),remove:name=>removePreset(HOME,name)},
    onModelChange:kernel?async()=>{
     applyKeys(HOME);
@@ -718,9 +1037,22 @@ async function main(){
  const raw=args[0];
  const action=raw==='--help'||raw==='-h'?'help':raw==='--version'||raw==='-V'?'version':raw;
  if(action==='help'){help();rl?.close();return;}
+ if(action==='version'){
+  const kernel=kernelVersion();
+  process.stdout.write(t('cli.main.shen-arg1-arg2',{arg1:PKG.version,arg2:kernel?t('cli.main.kernel-kernel',{kernel}):''}));
+  return;
+ }
+ if(action==='home'||action==='/home'){
+  await runHomeCommand(homeSelectionAtStartup,args.slice(1),chunk=>process.stdout.write(chunk),{offline:true});
+  return;
+ }
+ if(action!=='plugin'){
+  holdHome(HOME);
+  if(homeSelection().path!==HOME)throw new Error(t('cli.home.busy'));
+ }
  if(action==='plugin'){
-  const {runPluginInstallCommand}=await import('../src/plugins/install-command.mjs');
-  process.exitCode=runPluginInstallCommand(ROOT,args.slice(1));
+  const metadata=args[1]==='install'?market.snapshot().rows.find(row=>args[2]?.toLowerCase()===`github:${row.repo.toLowerCase()}`):undefined;
+  process.exitCode=await runPluginInstallCommand(ROOT,args.slice(1),{home:HOME,metadata});
   return;
  }
  if(action==='config'){
@@ -756,11 +1088,6 @@ async function main(){
  const quit=Promise.withResolvers();
  const openUis=[];                  // 已起的插件界面（spec）
  const pluginLogs=[];               // 插件装配日志（默认不打，SHEN_DEBUG=1 才刷屏）
- if(action==='version'){
-  const kernel=kernelVersion();
-  process.stdout.write(t('cli.main.shen-arg1-arg2', {arg1: `${PKG.version}`, arg2: `${kernel?t('cli.main.kernel-kernel', {kernel: `${kernel}`}):''}`}));
-  return;
- }
  if(action==='persona'){
   // `a2p2a persona [show|path|set|reset]`：这条要在脑库之外跑，所以临时开一次库
   const temp=openKnowledge(HOME);
@@ -778,7 +1105,7 @@ async function main(){
   return;
  }
  if(action==='mcp'){
-  try{runMcpCommand(args.slice(1),chunk=>process.stdout.write(String(chunk)));}
+  try{await runMcpCommand(args.slice(1),chunk=>process.stdout.write(String(chunk)));}
   catch(error){process.stdout.write(t('cli.main.error-arg1', {arg1: `${error.message}`}));process.exitCode=1;}
   return;
  }
@@ -826,19 +1153,26 @@ async function main(){
  if(action==='setup'){
   openTerminal();
   // 随时重跑引导：模型挂了、想换接口、想补密钥都能用。
-  // 纯配置，不碰插件（插件坏了也得能改模型）。
   const before=listModels(HOME).items.length;
-  await ensureConfigured({force:true});
-  process.stdout.write(before?t('cli.main.configuration-updated'):t('cli.main.initial-setup-complete'));
-  if(!before)firstRunHint();
+  try{
+   if(await ensureConfigured({force:true,firstRun:!before,connectWechat:connectSetupWechat,wechatConnected:setupWechatConnected,setUiEnabled:setSetupUiEnabled})){
+    process.stdout.write(before?t('cli.main.configuration-updated'):t('cli.main.initial-setup-complete'));
+    if(!before)firstRunHint();
+   }
+  }finally{if(hostRef)await shutdownPlugins();}
   return;
  }
  if(action==='model'){
-  if(args[1]==='--help'||args[1]==='-h'){process.stdout.write(MODEL_HELP);return;}
+  if(args[1]==='--help'||args[1]==='-h'){process.stdout.write(modelHelp());return;}
   openTerminal();
   await modelCommand(args[1],args.slice(2));
   return;
  }
+ if((action==='plugins'||action==='/plugins')&&['available','market','install'].includes(args[1])){
+  process.exitCode=await marketCommand(args.slice(1));
+  return;
+ }
+ if(!action||action==='new')void market.refresh();
  // 插件先装配，允许它们声明额外的 MCP；用户的 mcp.json 不依赖插件宿主。
  await bootPlugins();
  // 插件自己的命令行入口：`a2p2a plugins`、`a2p2a hello …`
@@ -857,7 +1191,7 @@ async function main(){
  // 名字对上了某个插件、但它没开：说清楚怎么开，别当成"问模型的一句话"
  const disabledPlugin=hostRef.list().find(row=>row.id===action&&row.state!=='ready');
  if(disabledPlugin){
-  process.stdout.write(`${paint.warn(t('cli.main.action-currently-arg2', {action: `${action}`, arg2: `${PLUGIN_STATE_LABEL[disabledPlugin.state]||disabledPlugin.state}`}))}${disabledPlugin.detail?`：${disabledPlugin.detail}`:''}\n`);
+  process.stdout.write(`${paint.warn(t('cli.main.action-currently-arg2', {action: `${action}`, arg2: `${stateLabel(disabledPlugin.state)}`}))}${disabledPlugin.detail?`：${disabledPlugin.detail}`:''}\n`);
   process.stdout.write(paint.dim(t('cli.main.status-shen2-plugins-show', {arg1: `${action}`, arg2: `${action}`})));
   await shutdownPlugins();
   return;
@@ -890,7 +1224,10 @@ async function main(){
  if(!hasKey&&!mode){await startChannels();mode=automaticMode();}
  if(!hasKey&&mode==='cli'&&!stopping)openTerminal()?.on('SIGINT',requestStop);
  try{
-  if(!stopping&&mode!=='channel')await ensureConfigured({firstRun:hadNoModels});
+  if(!stopping&&mode!=='channel'){
+   const configured=await ensureConfigured({firstRun:hadNoModels,connectWechat:connectSetupWechat,wechatConnected:setupWechatConnected,setUiEnabled:setSetupUiEnabled});
+   if(!configured)requestStop();
+  }
  }catch(error){
   if(!stopping)throw error;
  }
@@ -898,7 +1235,7 @@ async function main(){
  // 第一套思考预设：让模型一上手就有得挑（用户之后可在 /settings 里改）
  ensureDefaultPresets(HOME);
  applyKeys(HOME);
- if(hostRef.state('web-search')==='disabled'&&
+ if(hostRef.state('web-search')==='disabled'&&loadState(HOME).plugins['web-search']?.enabled!==true&&
     Object.entries(process.env).some(([name,value])=>/^SHEN_API_KEY(?:_.+)?$/i.test(name)&&value?.trim())){
   process.stdout.write(paint.dim(t('cli.main.web-search-enable-hint')+'\n'));
  }
@@ -923,7 +1260,10 @@ async function main(){
   //   前后端会共用一份 —— 后端每个工作区的人格都不一样，共用一个必然串味。
   //   人格一律由每条会话自己的段给（前端 shen:persona / 后端 shen:backend-persona），
   //   每边恰好一份、互不干扰。
-  persona:'',mcpServers,onEvent:event=>bus.emit(event),
+  persona:'',mcpServers,onEvent:event=>{
+   if(!kernelRef&&event.type==='warning'&&event.message.startsWith('mcp-client('))writeMcp(`· ${event.message}\n`);
+   bus.emit(event);
+  },
   // DSH handles page fetch; the plugin host handles search.
   web:{fetch:true},
   // 压力建议线：只用于提示"该 /compact 了"，不自动压（口径 2026-10-30：压缩由用户决定）。
@@ -1060,7 +1400,21 @@ let frontTurn=0,frontStep=0;
     backend:()=>loadRegistry(HOME).backend,
    },
    // 内核还没起来时说清楚"还没起来"，而不是默默什么都不做
-   submit:text=>{
+   submit:async text=>{
+    const [cmd,...rest]=tokenize(text);
+    if((cmd==='/plugins'||cmd==='/插件')&&['available','market','install'].includes(rest[0])){
+     if(rest[0]==='install')return {ok:false,error:t('market.terminal-only')};
+     const chunks=[];
+     await marketCommand(rest,chunk=>chunks.push(chunk));
+     return {ok:true,command:cmd,output:chunks.join(''),language};
+    }
+    if(cmd==='/lang'||cmd==='/home'){
+     const chunks=[];
+     try{
+      await localPreferenceCommand(cmd,rest,chunk=>chunks.push(chunk));
+      return {ok:true,command:cmd,output:chunks.join(''),language};
+     }catch(error){return {ok:false,error:error.message};}
+    }
     if(!kernelRef)throw new Error(t('cli.submit.kernel-running-yet-restart'));
     return kernelRef.submit(sessionId,String(text??''));
    },
@@ -1103,14 +1457,18 @@ try{
    //   下面这两个活口**只**喂给 api.full；coreSnapshot 里仍然只有三个窄入口
    //   （tools/narrow-entries-test.mjs ③a 断言的就是这条，本轮不破它）。
    knowledge:()=>knowledge,
+   listWorkspaces:()=>{
+    if(!knowledge)throw new Error('Workspace listing is unavailable before the workspace store opens');
+    return knowledge.listWorkspaces();
+   },
    config:{path:()=>configPath(),load:loadConfig,save:saveConfig,write:writeConfigFile},   // 工具第二参数（执行上下文）：这一侧现在的工作目录在哪。
    // 后端每个任务一个工作区，所以 dispatch.mjs 会用 extra 覆盖 cwd。
    sideContext:()=>({cwd:process.cwd(),home:HOME,config:loadConfig(),core:coreSnapshot()}),
    // 插件日志：默认**静音**（用户口径："废话太多受不了"）。
    // 装配成功的那十行"已挂 N 个工具"不是给用户看的——要看明细用 /plugins，
    // 要看装配过程设 SHEN_DEBUG=1。warn/error 一律照打：那才是需要人知道的。
-   log:(level,message)=>{
-    pluginLogs.push({level,message});
+   log:(level,message,meta)=>{
+    pluginLogs.push({level,message,...meta});
     if(process.env.SHEN_DEBUG!=='1'&&level!=='warn'&&level!=='error')return;
     process.stdout.write(paint.dim(`· ${message}\n`));
    },
@@ -1140,7 +1498,7 @@ try{
     process.stdout.write(paint.dim(t('cli.boot-plugins.desktop-mcp-disabled-by')));
     continue;
    }
-   process.stdout.write(`${paint.warn(t('cli.boot-plugins.plugin-arg1-could-set', {arg1: `${row.id}`, arg2: `${PLUGIN_STATE_LABEL[row.state]||row.state}`}))}：${row.detail}\n`);
+   process.stdout.write(`${paint.warn(t('cli.boot-plugins.plugin-arg1-could-set', {arg1: `${row.id}`, arg2: `${stateLabel(row.state)}`}))}：${row.detail}\n`);
   }
   // 每个插件的日志已经在装配时打过一行了；这里只给一句汇总，别把启动刷成瀑布
   {
@@ -1197,6 +1555,82 @@ try{
  }
 
  // ── 通道：收到的消息跑一轮前端会话，回复走通道自己的 send（出口只有一个） ──
+ async function setSetupUiEnabled(on){
+  if(!hostRef)return; // Standalone setup applies on next startup.
+  const open=openUis.find(spec=>spec.plugin==='ui-web');
+  if(open&&!on){
+   await open.stop?.();
+   openUis.splice(openUis.indexOf(open),1);
+  }
+  await hostRef.enable('ui-web',on);
+  if(on&&kernelRef)await startUis();
+ }
+
+ function setupWechatConnected(){return channelView('wechat')?.state==='ready';}
+
+ async function connectSetupWechat(){
+  const write=text=>process.stdout.write(String(text));
+  let enabledHere=false;
+  const deadline=AbortSignal.any([inputStop.signal,AbortSignal.timeout(setupWaitMs)]);
+  const notConfirmed=Symbol('QR confirmation missing');
+  try{
+   await bootPlugins();
+   const id='connector-wechat';
+   if(!hostRef.commands().some(row=>row.name==='wechat'&&row.plugin===id)){
+    enabledHere=true;
+    await pluginBridge().wechat.enablePlugin();
+   }
+   if(hostRef.state(id)!=='ready'||!hostRef.commands().some(row=>row.name==='wechat'&&row.plugin===id)){
+    throw new Error(t('cli.missing-channel.we-chat-plugin-running-check'));
+   }
+   const spec=hostRef.channel('wechat');
+   if(!spec)throw new Error(t('cli.missing-channel.we-chat-plugin-running-check'));
+   // Before the kernel subscribes, render QR events here. During /setup the existing listener does it.
+   const off=kernelRef?()=>{}:bus.on(event=>{
+    if(event.type==='channel-status'&&event.channel==='wechat')write(t('cli.setup.wechat-event',{detail:event.detail}));
+   });
+   try{
+    write(t('cli.setup.wechat-wait',{seconds:setupWaitMs/1000}));
+    const loginStop=new AbortController();
+    const signal=AbortSignal.any([deadline,loginStop.signal]);
+    const readControl=(async()=>{
+     try{
+      while(!signal.aborted){
+       await setupAnswer(t('cli.setup.wechat-control'),{signal,skip:true});
+      }
+     }catch(error){
+      if(!signal.aborted)loginStop.abort(error);
+     }
+    })();
+    try{
+     const result=await hostRef.runCommand('wechat',{args:['login'],write:text=>write(`${text}\n`),signal});
+     signal.throwIfAborted();
+     if(!result?.loggedIn)throw notConfirmed;
+    }catch(error){
+     signal.throwIfAborted();
+     throw error;
+    }finally{
+     loginStop.abort();
+     await readControl;
+    }
+    await startChannel(spec,deadline);
+    if(startupChannelState(spec)!=='ready')throw new Error(t('cli.setup.wechat-not-ready'));
+    write(t('cli.setup.wechat-ready'));
+    return true;
+   }finally{off();}
+  }catch(error){
+   if(error===setupQuit)throw error;
+   const reason=error===setupSkip?t('cli.setup.wechat-skipped')
+    :deadline.aborted?t('cli.setup.wechat-timeout')
+    :error===notConfirmed?t('cli.setup.wechat-not-confirmed')
+    :t('cli.setup.wechat-offline');
+   write(t('cli.setup.wechat-failed',{reason}));
+   return false;
+  }finally{
+   if(enabledHere&&kernelRef)await refreshFrontendTools(write);
+  }
+ }
+
  function channelView(id){return channelStatus(hostRef?.channel(id));}
  function activeChannel(id){
   const spec=hostRef?.channel(id);
@@ -1222,10 +1656,11 @@ try{
  function automaticMode(){
   return hostRef.channels().some(spec=>startupChannelState(spec)==='ready')?'channel':'cli';
  }
- async function startChannel(spec){
+ async function startChannel(spec,signal){
   if(openChannels.has(spec.id)&&channelStatus(spec)?.open!==false)return openChannels.get(spec.id);
   const {handle:result,wired}=await connectChannel(spec,{
    core:coreSnapshot(),write:chunk=>process.stdout.write(String(chunk)),onIncoming:handlePluginIncoming,
+   ...(signal?{signal}:{}),
   });
   channelStarts.set(spec.id,{...result,wired});
   if(!wired)process.stdout.write(paint.dim(t('cli.start-channel.channel-arg1-cannot-receive',{arg1:spec.id})));
@@ -1243,6 +1678,7 @@ try{
  async function startUis(){
   for(const spec of hostRef.uis()){
    if(stopping)break;
+   if(openUis.includes(spec))continue;
    if(spec.kind==='terminal'&&mode==='channel')continue;
    try{
     const result=await spec.start({core:coreSnapshot(),write:chunk=>process.stdout.write(String(chunk))});
@@ -1554,7 +1990,7 @@ try{
     status:()=>{
      const view=channelView('wechat');
      const state=view?.state||'unknown';
-     return {accountId:view?.label||PLUGIN_STATE_LABEL[state]||state,channel:view?.open??openChannels.has('wechat'),state,
+     return {accountId:view?.label||stateLabel(state),channel:view?.open??openChannels.has('wechat'),state,
       up:hostRef?.state?.('connector-wechat')==='ready',
       detail:view?.detail||t('cli.status.no-we-chat-channel-plugin')};
     },
@@ -1589,22 +2025,23 @@ try{
  async function pluginsCommand(rest,write){
   const emit=typeof write==='function'?write:chunk=>process.stdout.write(chunk);
   const sub=String(rest[0]||'').trim();
+  if(['available','market','install'].includes(sub))return marketCommand(rest,emit);
   const rows=hostRef.list();
   const find=id=>{
    const row=rows.find(item=>item.id===id);
    if(!row)throw new Error(id?t('cli.plugins-command.not-installed',{id}):t('cli.find.no-id-provided'));
    return row;
   };
-  const describe=row=>`${row.id}（${row.name}）${PLUGIN_STATE_LABEL[row.state]||row.state}${row.detail?`：${row.detail}`:''}`;
+  const describe=row=>`${row.id}（${row.name}）${stateLabel(row.state)}${row.detail?`：${row.detail}`:''}`;
   if(!sub||sub==='list'){
    const counts={};
    for(const row of rows)counts[row.state]=(counts[row.state]||0)+1;
-   const summary=Object.entries(counts).map(([state,count])=>`${PLUGIN_STATE_LABEL[state]||state} ${count}`).join(' · ');
+   const summary=Object.entries(counts).map(([state,count])=>`${stateLabel(state)} ${count}`).join(' · ');
    if(!rows.length)emit(t('cli.plugins-command.none-installed'));
    emit(t('cli.plugins-command.plugins-arg1-total-summary', {arg1: `${rows.length}`, summary: `${summary}`}));
    for(const row of rows){
     const caps=[row.kinds.join('/'),row.drivers?.length?`drivers: ${row.drivers.map(driver=>driver.id).join(', ')}`:'',row.tools.length?t('cli.caps.arg1-tools', {arg1: `${row.tools.length}`}):'',row.commands.length?t('cli.caps.arg1-commands', {arg1: `${row.commands.length}`}):''].filter(Boolean).join(' · ');
-    emit(`  ${pluginIcon(row.state)} ${row.id.padEnd(18)}${String(row.name||'').slice(0,14).padEnd(16)}${(PLUGIN_STATE_LABEL[row.state]||row.state).padEnd(7)}${caps}\n`);
+    emit(`  ${pluginIcon(row.state)} ${row.id.padEnd(18)}${`[${row.source==='builtin'?'bundled':row.source}]`.padEnd(11)}${String(row.name||'').slice(0,14).padEnd(16)}${stateLabel(row.state).padEnd(9)} v${row.version} · ${caps}\n`);
     if(row.state!=='ready'&&row.state!=='disabled'&&row.detail)emit(paint.dim(`      ${row.detail}\n`));
    }
    emit('\n'+paint.dim(t('cli.plugins-command.details-plugins-show-id')));
@@ -1630,8 +2067,8 @@ try{
     extra.状态明细取不到=String(error?.message||error);
    }
    emit(JSON.stringify({
-    id:row.id,名称:row.name,版本:row.version,状态:PLUGIN_STATE_LABEL[row.state]||row.state,说明:row.detail,
-    运行方式:row.runtime,能力:row.kinds,适用:row.scope,来源:row.source,目录:row.dir,
+    id:row.id,名称:row.name,版本:row.version,状态:stateLabel(row.state),说明:row.detail,
+    运行方式:row.runtime,能力:row.kinds,适用:row.scope,来源:row.source==='builtin'?'bundled':row.source,目录:row.dir,
     工具:row.tools,命令:row.commands,配置:row.config,...(row.drivers?{drivers:row.drivers}:{}),...extra,
    },null,2)+'\n');
    return;
@@ -1654,7 +2091,7 @@ try{
    const wasReady=row.state==='ready';
    const state=await hostRef.enable(row.id,on);
    if(!on||!wasReady)rebindPluginChannels(row.id);
-   emit(t('cli.plugins-command.arg1-arg2-arg3', {arg1: `${row.id}`, arg2: `${on?t('cli.plugins-command.enabled'):t('cli.plugins-command.disabled')}`, arg3: `${PLUGIN_STATE_LABEL[state]||state}`}));
+   emit(t('cli.plugins-command.arg1-arg2-arg3', {arg1: `${row.id}`, arg2: `${on?t('cli.plugins-command.enabled'):t('cli.plugins-command.disabled')}`, arg3: `${stateLabel(state)}`}));
    const after=hostRef.list().find(item=>item.id===row.id);
    if(after?.detail)emit(paint.dim(`  ${after.detail}\n`));
    // ★ 立刻刷新前端工具（用户口径 2026-10-17："不要总让用户 /new 才获得工具"）
@@ -1666,7 +2103,7 @@ try{
    if(id)find(id);
    const result=await hostRef.reload(id||undefined);
    rebindPluginChannels(id);
-   emit(id?t('cli.plugins-command.reloaded-id-arg2', {id: `${id}`, arg2: `${PLUGIN_STATE_LABEL[String(result)]||result}`}):t('cli.plugins-command.reloaded-all-plugins'));
+   emit(id?t('cli.plugins-command.reloaded-id-arg2', {id: `${id}`, arg2: `${stateLabel(String(result))}`}):t('cli.plugins-command.reloaded-all-plugins'));
    for(const row of hostRef.list()){
     if(row.state==='ready'||row.state==='disabled')continue;
     emit(paint.warn(`  ${describe(row)}\n`));
@@ -1696,7 +2133,7 @@ try{
    setPluginState(HOME,row.id,{config:patch});
    const state=await hostRef.reload(row.id);
    rebindPluginChannels(row.id);
-   emit(t('cli.plugins-command.arg1-configuration-updated-arg2', {arg1: `${row.id}`, arg2: `${JSON.stringify(patch)}`, arg3: `${PLUGIN_STATE_LABEL[state]||state}`}));
+   emit(t('cli.plugins-command.arg1-configuration-updated-arg2', {arg1: `${row.id}`, arg2: `${JSON.stringify(patch)}`, arg3: `${stateLabel(state)}`}));
    return;
   }
   emit(t('cli.plugins-command.unknown-subcommand-sub-available', {sub: `${sub}`}));
@@ -2121,6 +2558,7 @@ try{
    sessionId,cwd:process.cwd(),tools:frontendToolsNow().length,memory:knowledge.userMemory().length,
    channels,mode,
   })+'\n');
+  if(!oneShot&&mode==='cli'&&process.stdin.isTTY&&hasKey)printMarket(formatMarket(market.snapshot()));
   acceptingChannelInput=true;
   for(const message of startupMessages.splice(0))void handlePluginIncoming(message);
  }
@@ -2203,9 +2641,18 @@ try{
   * ★ 不认识的命令**不许**直接说"未知"：插件注册的命令（`/hello`、
   *   `/wechat`…）就在这里落下去，和 `a2p2a <名字> …` 走同一条路。
   */
+ async function localPreferenceCommand(cmd,rest,write){
+  if(cmd==='/lang')return runLanguageCommand(rest,write);
+  return runHomeCommand(homeSelectionAtStartup,rest,write);
+ }
  async function handleCommand(text,write){
   const emit=typeof write==='function'?write:chunk=>process.stdout.write(chunk);
   const [cmd,...rest]=tokenize(text);
+  if(cmd==='/lang'||cmd==='/home'){
+   try{await localPreferenceCommand(cmd,rest,emit);}
+   catch(error){emit(t('cli.main.error-arg1',{arg1:error.message}));}
+   return;
+  }
   if(cmd==='/wipe'||cmd==='/清空'){
    // 一键清空（从零测试的根本，用户口径 2026-10-17）：先停插件/通道，再删整个数据目录，然后退出。
    const confirmArg=rest.join(' ').trim();
@@ -2247,11 +2694,12 @@ try{
    return;
   }
   if(cmd==='/mcp-servers'){
-   showRegisteredMcp(mcpServers,emit);
+   const statuses=kernel.mcpStatus();
+   showRegisteredMcp(statuses,emit,statuses);
    return;
   }
   if(cmd==='/mcp'){
-   try{runMcpCommand(rest,emit);}catch(error){emit(t('cli.main.error-arg1', {arg1: `${error.message}`}));}
+   try{await runMcpCommand(rest,emit,kernel);}catch(error){emit(t('cli.main.error-arg1', {arg1: `${error.message}`}));}
    return;
   }
   if(cmd==='/plugins'||cmd==='/插件'){
@@ -2268,7 +2716,7 @@ try{
    const channels=hostRef.channels().map(spec=>({open:openChannels.has(spec.id),...channelStatus(spec),id:spec.id}));
    // 上下文压力：压不压由用户决定，所以这里必须看得见"现在多少"
    const pressure=kernel.contextPressure?.(sessionId);
-   emit(JSON.stringify({前端模型:`${front?.label||''}（${front?.model||''}）`,后端模型:`${backReg?.label||backReg?.id||''}（${backReg?.model||''}）`,接口:front?.baseURL,已配置密钥数:Object.keys(loadKeys(HOME)).length,会话:sessionId,上下文:pressure?t('cli.handle-command.arg1-arg2-token-arg3', {arg1: `${pressure.used}`, arg2: `${pressure.window}`, arg3: `${(pressure.ratio*100).toFixed(0)}`, arg4: `${(pressure.threshold*100).toFixed(0)}`}):t('cli.handle-command.unavailable'),工作区:process.cwd(),数据目录:HOME,内核:info.kernel,工具数:frontendToolsNow().length,后端活动轨道:showBackendLane?'开':'关',用户记忆:knowledge.userMemory().length,知识条数:knowledge.index().length,技能数:knowledge.skills().length,工作区数:knowledge.listWorkspaces().length,通道:channels,插件:t('cli.handle-command.arg1-total-arg2-ready', {arg1: `${hostRef.list().length}`, arg2: `${hostRef.list().filter(row=>row.state==='ready').length}`}),MCP:mcpServers.map(s=>s.serverName)},null,2)+'\n');
+   emit(JSON.stringify({前端模型:`${front?.label||''}（${front?.model||''}）`,后端模型:`${backReg?.label||backReg?.id||''}（${backReg?.model||''}）`,接口:front?.baseURL,已配置密钥数:Object.keys(loadKeys(HOME)).length,会话:sessionId,上下文:pressure?t('cli.handle-command.arg1-arg2-token-arg3', {arg1: `${pressure.used}`, arg2: `${pressure.window}`, arg3: `${(pressure.ratio*100).toFixed(0)}`, arg4: `${(pressure.threshold*100).toFixed(0)}`}):t('cli.handle-command.unavailable'),工作区:process.cwd(),数据目录:HOME,内核:info.kernel,工具数:frontendToolsNow().length,后端活动轨道:showBackendLane?'开':'关',用户记忆:knowledge.userMemory().length,知识条数:knowledge.index().length,技能数:knowledge.skills().length,工作区数:knowledge.listWorkspaces().length,通道:channels,插件:t('cli.handle-command.arg1-total-arg2-ready', {arg1: `${hostRef.list().length}`, arg2: `${hostRef.list().filter(row=>row.state==='ready').length}`}),MCP:kernel.mcpStatus().map(s=>s.serverName)},null,2)+'\n');
    return;
   }
   if(cmd==='/memory'){emit(JSON.stringify({用户记忆:knowledge.userMemory(),知识索引:knowledge.index(),技能:knowledge.skills().map(s=>({id:s.id,name:s.title,summary:s.summary,version:s.version}))},null,2)+'\n');return;}
@@ -2280,11 +2728,11 @@ try{
    // 会话里也能重跑引导：模型挂了、想换接口、想补密钥
    const before=loadRegistry(HOME).frontend;
    try{
-    await ensureConfigured({force:true});
+    const configured=await ensureConfigured({force:true,connectWechat:connectSetupWechat,wechatConnected:setupWechatConnected,setUiEnabled:setSetupUiEnabled});
     applyKeys(HOME);
     await kernel.reloadModels(loadRegistry(HOME).items);
     if(loadRegistry(HOME).frontend!==before)await onFrontendModelChange();
-    emit(t('cli.handle-command.configuration-updated-applied'));
+    if(configured)emit(t('cli.handle-command.configuration-updated-applied'));
    }catch(error){emit(t('cli.handle-command.could-update-configuration-arg1', {arg1: `${error.message}`}));}
    return;
   }

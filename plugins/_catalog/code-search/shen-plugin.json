@@ -3,6 +3,7 @@
   "name": "Code Search (ripgrep)",
   "version": "1.0.0",
   "apiVersion": "1",
+  "license": "BSD-3-Clause",
   "runtime": "node",
   "kinds": ["tools"],
   "scope": "both",

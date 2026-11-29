@@ -1,3 +1,4 @@
+import './host-peer-test-setup.mjs';
 import assert from 'node:assert/strict';
 import {mkdtempSync,writeFileSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';

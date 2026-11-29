@@ -1,4 +1,4 @@
-import {t} from '../../src/i18n.mjs';
+import {t} from 'a2p2a-agents/host';
 import {createReadStream, createWriteStream, existsSync} from 'node:fs';
 import {mkdtemp, readFile, realpath, rm, stat} from 'node:fs/promises';
 import {isAbsolute, extname, join} from 'node:path';

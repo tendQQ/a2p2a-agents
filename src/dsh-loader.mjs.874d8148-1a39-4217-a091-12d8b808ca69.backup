@@ -1,0 +1,14 @@
+import {t} from './i18n.mjs';
+import {createRequire} from 'node:module';
+import {pathToFileURL} from 'node:url';
+import {existsSync} from 'node:fs';
+const local=createRequire(import.meta.url);
+export function resolveDsh(name){
+ const spec='@deepseek-ai/'+name;
+ try{return local.resolve(spec);}catch{
+  const anchor=process.env.SHEN_DSH_ANCHOR;
+  if(anchor&&existsSync(anchor))return createRequire(anchor).resolve(spec);
+  throw new Error(t('dsh-loader.resolve-dsh.dsh-installed-run-npm'));
+ }
+}
+export const loadDsh=async name=>import(pathToFileURL(resolveDsh(name)).href);

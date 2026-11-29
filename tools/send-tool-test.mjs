@@ -1,3 +1,4 @@
+import './host-peer-test-setup.mjs';
 /**
  * 改造 D 的验收回归：**外接接口统一成结构化工具（send_message），先只接微信**。
  *
@@ -21,7 +22,8 @@ import {spawn} from 'node:child_process';
 import {createServer} from 'node:http';
 import {createPluginHost} from '../src/plugins/host.mjs';
 import {setPluginState} from '../src/plugins/store.mjs';
-import {outboxPath,ownerPath} from '../plugins/connector-wechat/store.mjs';
+
+const {outboxPath,ownerPath}=await import('../plugins/connector-wechat/store.mjs');
 import {sendMessageTools} from '../src/send-tool.mjs';
 import {OUTPUT_VIA_TOOL_RULE} from '../src/knowledge.mjs';
 import {childEnv} from './_test-env.mjs';

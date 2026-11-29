@@ -26,7 +26,7 @@ const SECOND=1000;
 const MINUTE=60_000;
 const HOUR=3_600_000;
 
-const CRON_FIELDS=[[t('triggers.cron-fields.minute'),0,59],[t('triggers.cron-fields.hour'),0,23],[t('triggers.cron-fields.day'),1,31],[t('triggers.cron-fields.month'),1,12],['周',0,7]];
+const cronFields=()=>[[t('triggers.cron-fields.minute'),0,59],[t('triggers.cron-fields.hour'),0,23],[t('triggers.cron-fields.day'),1,31],[t('triggers.cron-fields.month'),1,12],[t('triggers.cron-fields.weekday'),0,7]];
 
 function parseCronField(text,[name,min,max],spec){
  // 标准 cron 按字段是否以 * 开头区分受限日字段（包括 */n），而不是看展开后是否恰好覆盖全域。
@@ -70,7 +70,8 @@ export function parseTriggerSpec(spec){
  const parts=s.split(/\s+/);
  if(parts.length===5){
   const [minuteText,hourText,dom,mon,dow]=parts;
-  const fields=parts.map((text,index)=>parseCronField(text,CRON_FIELDS[index],s));
+  const specs=cronFields();
+  const fields=parts.map((text,index)=>parseCronField(text,specs[index],s));
   if(dom==='*'&&mon==='*'&&dow==='*'&&/^(?:\*|\d+)$/.test(hourText)){
    const stepMatch=minuteText.match(/^\*\/(\d+)$/);
    const step=stepMatch?Number(stepMatch[1]):minuteText==='*'?1:0;

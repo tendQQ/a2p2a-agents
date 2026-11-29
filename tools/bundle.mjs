@@ -18,8 +18,12 @@ const slash = p => p.replaceAll(sep, '/');
 const under = (base, p) => { const r = relative(base, p); return !isAbsolute(r) && r.split(sep)[0] !== '..'; };
 const manifest = readJSON(join(root, 'package.json'));
 const generated = 'THIRD-PARTY-LICENSES.md';
+const syncInline = process.argv.includes('--sync-inline');
+const inlineSource = join(root, 'src/kernel');
+const inlinePrefix = 'src/kernel/';
 const appFiles = new Set(), packages = new Map(), specifiers = new Set(), computed = new Set();
 const skipped = new Set(), manifestEdges = new Set(), dshEntries = new Set(), files = new Map();
+const inlineEdits = new Map(), inlineEntries = {};
 const omittedArtifacts = new Map();
 const allFilePaths = new Map();
 const runtimeReferences = new Set(), runtimeMetadata = new Set(), typeMetadata = new Set(), retainedCandidates = new Map();
@@ -39,19 +43,23 @@ const artifactTrim=trimSelection(process.env.A2P2A_ARTIFACT_TRIM,classes);
 const sdkTrim=trimSelection(process.env.A2P2A_SDK_TRIM,sdkClasses);
 const sdkOmitted={};
 const artifactOmittedByClass={};
+const excludedDominoTests={files:0,w3c:0};
+const dependencyNotices=new Map(), licenseExcerpts=new Map();
 const distPath=(pkg,file)=>slash(join(pkg.path,relative(pkg.dir,file)));
 function protectedMarkdown(file) {
- return file.split('/').some(x=>/^(?:readme|changelog|licen[sc]es?|notice|copying|copyright|unlicense|attribution|third[-_ ]?party)(?:$|[._ -])/i.test(x));
+ return file.split('/').some(x=>/^(?:licen[sc]es?|notice|copying|copyright|unlicense|attribution|third[-_ ]?party)(?:$|[._ -])/i.test(x));
 }
 const kernelModules = 'vendor/kernel/node_modules';
-const releasePluginIds = ['connector-wechat','desktop-win','driver-echo','ui-web','web-search'];
-const asPluginFiles = ids => ids.map(id=>`plugins/${id}/`);
-if (JSON.stringify(manifest.files.filter(x=>x.startsWith('plugins')).sort()) !== JSON.stringify(asPluginFiles(releasePluginIds))) {
- throw Error('Release plugin allowlist does not match the official five');
+const releasePluginIds = readJSON(join(root,'plugins/index.json')).plugins
+ .filter(row=>row.bundled===true).map(row=>row.id).sort();
+const pluginFiles = ['plugins/index.json',...releasePluginIds.map(id=>`plugins/${id}/`)].sort();
+if (JSON.stringify(manifest.files.filter(x=>x.startsWith('plugins/')).sort()) !== JSON.stringify(pluginFiles)) {
+ throw Error('Release plugin allowlist differs from bundled entries in plugins/index.json');
 }
 for (const key of ['dependencies','optionalDependencies','peerDependencies','bundledDependencies']) {
  if (Object.keys(manifest[key]??{}).length) throw Error(`Unexpected root ${key}; portable runtime stays in vendor/kernel`);
 }
+const unusedPtc = '@deepseek-ai/dsh-ptc-runtime';
 const packageName = spec => spec.split('/').slice(0, spec.startsWith('@') ? 2 : 1).join('/');
 // Only type packages are dropped from the declared closure. UI packages are not
 // seeded from the installed tree; an actual runtime edge to one still wins.
@@ -68,13 +76,14 @@ for (const item of ['LICENSE', ...manifest.files]) {
  if (item === generated) continue;
  const path = join(root, item);
  if (!existsSync(path) && /^(?:vendor[\\/]|vendor$)/.test(item)) continue;
- for (const file of walk(path)) appFiles.add(file);
+ for (const file of walk(path)) if (!under(inlineSource,file)) appFiles.add(file);
 }
 
 // Copy packages into the same relative Node lookup positions as their offline inputs.
 const rootInputs = [moduleRoot, productionModules].filter(Boolean).map(dir => ({dir,slot:kernelModules}));
 const isFile = p => !!statSync(p,{throwIfNoEntry:false})?.isFile();
-const key = (slot, name) => slash(join(slot,name));
+const key = (slot, name) => slot === kernelModules && name.startsWith('@deepseek-ai/')
+ ? inlinePrefix + name.slice('@deepseek-ai/'.length) : slash(join(slot,name));
 function findInput(name, inputs) {
  for (const {dir, slot} of inputs) {
   const pkg = join(dir,name);
@@ -114,6 +123,11 @@ function usePackage(input) {
  for (const name of Object.keys(declarations)) {
   const label = `${input.path} → ${name}`;
   if (isTypeOnly(name)) { skipped.add('type-only declaration: '+label); continue; }
+  // This build config uses only native tools. dsh-tools declares the PTC
+  // service seam but has no executable import of it (verified by edge()).
+  if (meta.name === '@deepseek-ai/dsh-tools' && name === unusedPtc) {
+   skipped.add('unused native-mode declaration: '+label); continue;
+  }
   const found = lookup(name,row);
   const optional=Object.hasOwn(meta.optionalDependencies??{},name) || (!Object.hasOwn(meta.dependencies??{},name)&&meta.peerDependenciesMeta?.[name]?.optional);
   if (!found) {
@@ -136,9 +150,12 @@ function addRoot(name, inputs, why) {
  if (!found) throw Error(`Offline entry missing: ${name} (${why})`);
  return usePackage(found);
 }
+// Keep the existing loader index stable when an application caller is removed.
+// These shipped compatibility entries are not inferred from product call sites.
+const compatibleDsh = ['dsh-scope','dsh-timeout','schemastery'];
 const requiredDsh = [
  'cordis','dsh-attachment-local','dsh-compaction-basic','dsh-launch-environment','dsh-llm',
- 'dsh-llm-pi-ai','dsh-mcp-client','dsh-session-persistence-jsonl','dsh-system-prompt','dsh-tool-web','dsh-web','dsh-web-fetch-http',
+ 'dsh-llm-pi-ai','dsh-session-persistence-jsonl','dsh-system-prompt','dsh-tool-web','dsh-web','dsh-web-fetch-http',
 ];
 const runtimeQueue=new Map();
 const runtimeEdges=new Set();
@@ -154,22 +171,25 @@ function dsh(name) {
  const row=addRoot(spec,rootInputs,'loadDsh');
  const target=createRequire(join(dirname(row.inputRoot),'package.json')).resolve(spec);
  if (!under(row.dir,target)) throw Error(`Wrong DSH export resolution: ${spec} → ${target}`);
+ inlineEntries[name] = './'+distPath(row,target).slice(inlinePrefix.length);
  queue(target,row);
 }
-for (const name of requiredDsh) dsh(name);
+for (const name of [...requiredDsh,...compatibleDsh]) dsh(name);
 for (const id of releasePluginIds) {
  const file=join(root,'plugins',id,'package.json');
  if (!appFiles.has(file))continue;
  const meta=readJSON(file);
  for (const name of Object.keys({...meta.dependencies,...meta.peerDependencies,...meta.optionalDependencies})) {
+  if (name===manifest.name && meta.peerDependencies?.[name] && !meta.dependencies?.[name] && !meta.optionalDependencies?.[name]) continue;
   throw Error(`Unexpected external dependency in bundled plugin ${id}: ${name}; declare its runtime resolver before adding it`);
  }
 }
 
 const literal = n => n?.type === 'Literal' && typeof n.value === 'string' ? n.value
  : n?.type === 'TemplateLiteral' && n.expressions.length === 0 ? n.quasis[0].value.cooked : null;
-function edge(file, spec, kind, pkg) {
+function edge(file, spec, kind, pkg, arg, rawOffsets = true) {
  if (isBuiltin(spec)) return;
+ if (packageName(spec) === unusedPtc) throw Error(`PTC now has a runtime edge: ${file} → ${spec}`);
  const path = pkg ? slash(join(pkg.path,relative(pkg.dir,file))) : slash(relative(root,file));
  const label = `${path} :: ${kind} ${spec}`;
  const req=kind==='require'||kind==='vendored';
@@ -177,9 +197,17 @@ function edge(file, spec, kind, pkg) {
  if (!pkg) {
   specifiers.add(label);
   if (local) {
-   if (!appFiles.has(fileURLToPath(new URL(spec,pathToFileURL(file))))) throw Error('Missing release file: '+label);
+   const target=fileURLToPath(new URL(spec,pathToFileURL(file)));
+   if (!appFiles.has(target)) throw Error('Missing release file: '+label);
    return;
   }
+  if (spec==='a2p2a-agents/host') {
+   const target=manifest.exports?.['./host'];
+   if (!target || !appFiles.has(join(root,target))) throw Error('Missing public host API export: '+label);
+   return;
+  }
+  // npm-source extracts with the npm CLI's own tar dependency; it is never resolved from the host.
+  if (path==='src/plugins/remote-source.mjs' && kind==='require' && spec==='tar') return;
   const name=packageName(spec);
   if (kind!=='vendored')throw Error(`Unexpected unbundled application import: ${label}`);
   const row=addRoot(name,rootInputs,label);
@@ -222,6 +250,13 @@ function edge(file, spec, kind, pkg) {
   owner=usePackage(found);
  }
  if (owner!==pkg)runtimeEdges.add(`${label} = ${owner.path}`);
+ if (owner!==pkg && (pkg.path.startsWith(inlinePrefix) || owner.path.startsWith(inlinePrefix))) {
+  if(!arg)throw Error(`Inline import cannot be translated safely: ${label}`);
+  const from=distPath(pkg,file), to=distPath(owner,target);
+  const rel=slash(relative(dirname(from),to));
+  const edits=inlineEdits.get(from)??[];
+  edits.push({start:arg.start,end:arg.end,spec,rawOffsets,value:rel.startsWith('.')?rel:'./'+rel});inlineEdits.set(from,edits);
+ }
  queue(target,owner);
 }
 // Audit all manifest targets before copying anything pruned. `types`/`typings`
@@ -263,25 +298,68 @@ function protectMetadata(pkg) {
   const anchor=join(dir,'__a2p2a_manifest_probe__.mjs');
   for(const key of keys.filter(x=>!x.includes('*')&&!x.endsWith('/'))){
    const spec=pkg.meta.name+(key==='.'?'':key.slice(1));
+   const targets=new Set();
    for (const get of [()=>createRequire(anchor).resolve(spec),()=>fileURLToPath(import.meta.resolve(spec,pathToFileURL(anchor).href))]){
     let target;try{target=get();}catch{continue;}
     if(under(pkg.dir,target)&&isFile(target)){
      const dest=distPath(pkg,target);runtimeReferences.add(dest);runtimeMetadata.add(dest);
+     targets.add(target);
      if(artifactGroup(target)==='ts')queue(target,pkg);
     }
    }
+   // Both sides of a dual export must be relocated, even when no current
+   // application call site reaches one side. Pure ESM packages keep the
+   // existing reachability rules; retained but unused public subpaths can
+   // belong to optional features outside this build's runtime closure.
+   if(pkg.path.startsWith(inlinePrefix)&&targets.size>1)for(const target of targets)queue(target,pkg);
   }
  }
 }
 function pruneArtifacts() {
  for(const pkg of packages.values()){
   for(const f of allFilePaths.get(pkg.path)??[]){
-   const dest=distPath(pkg,f), group=artifactGroup(f);
+   const dest=distPath(pkg,f), rel=slash(relative(pkg.dir,f)), group=artifactGroup(f);
+   // The SDK logo was excluded at 0.1.0 public source release review.
+   if (pkg.meta.name==='@anthropic-ai/sdk'&&rel==='.github/logo.svg') {
+    if(runtimeReferences.has(dest))throw Error('Logo became a runtime target: '+dest);
+    files.delete(dest);pkg.bytes-=statSync(f).size;continue;
+   }
+   // Domino ships Yarn maintainer files, not runtime plugins for this host.
+   if(pkg.meta.name==='@mixmark-io/domino'&&rel.startsWith('.yarn/')&&!protectedMarkdown(rel)){
+    if(runtimeReferences.has(dest))throw Error('Domino Yarn metadata became a runtime target: '+dest);
+    files.delete(dest);pkg.bytes-=statSync(f).size;continue;
+   }
+   if (pkg.meta.name==='@mixmark-io/domino'&&rel.startsWith('test/')) {
+    if (runtimeReferences.has(dest)||protectedMarkdown(rel)) throw Error('Domino test is a runtime target or legal file: '+dest);
+    excludedDominoTests.files++;
+    if (rel.startsWith('test/w3c/')) excludedDominoTests.w3c++;
+    files.delete(dest);pkg.bytes-=statSync(f).size;continue;
+   }
    if(!group)continue;
    const sdk=sdkNames.has(pkg.meta.name), selected=sdk?sdkTrim.has(sdkGroup(f)):artifactTrim.has(group);
    if(!selected)continue;
-   if(runtimeReferences.has(dest)||protectedMarkdown(dest)){
-    retainedCandidates.set(dest,runtimeReferences.has(dest)?'runtime reference':'README/CHANGELOG/legal');continue;
+   // A wildcard export (e.g. tslib's './*' or Zod locale) is not a
+   // runtime use of types, source maps or docs. Preserve executable TS and
+   // keep legal Markdown verbatim, but do not preserve wildcard artifacts.
+   if((group==='md'&&protectedMarkdown(rel))||(group==='ts'&&runtimeReferences.has(dest))){
+    retainedCandidates.set(dest,group==='ts'?'runtime reference':'legal notice');continue;
+   }
+   if (/^@img\/sharp-(?:wasm32|win32-x64)$/.test(pkg.meta.name)&&rel==='README.md') {
+    // The prebuilt README includes third-party binary attribution not in LICENSE.
+    const notice=distPath(pkg,join(pkg.dir,'NOTICE-sharp-prebuilt.txt'));
+    if(files.has(notice))throw Error('Unexpected notice collision: '+notice);
+    files.set(notice,f);dependencyNotices.set(notice,dest);pkg.bytes+=statSync(f).size;
+   }
+   // Keep only the complete MIT grant embedded in this exact dependency's README.
+   // The license generator copies it into the release inventory, then indexes this file.
+   if (pkg.meta.name==='data-uri-to-buffer'&&pkg.meta.version==='4.0.1'&&rel==='README.md') {
+    const notice=distPath(pkg,join(pkg.dir,'LICENSE-from-README.txt'));
+    if(files.has(notice))throw Error('Unexpected license collision: '+notice);
+    const readme=readFileSync(f,'utf8');
+    const grant=/(?:^|\n)(\(The MIT License\)\r?\n\r?\nCopyright \(c\) 2014 Nathan Rajlich[\s\S]*?(?:OUT OF OR IN CONNECTION WITH THE|OUT OF OR IN CONNECTION WITH)\s+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE\.)(?=\r?\n)/.exec(readme)?.[1];
+    if(!grant)throw Error('Missing expected MIT grant in '+f);
+    const bytes=Buffer.from(grant+'\n');
+    files.set(notice,f);licenseExcerpts.set(notice,bytes);dependencyNotices.set(notice,dest);pkg.bytes+=bytes.length;
    }
    const size=statSync(f).size;
    const tally=omittedArtifacts.get(pkg.path)??{files:0,bytes:0};
@@ -301,7 +379,8 @@ function scan(file,pkg) {
   edge(file,'./worker.cjs','import',pkg);
  }
  const text=readFileSync(file,'utf8');
- const body=/\.[cm]?ts$/i.test(file)?stripTypeScriptTypes(text,{mode:'transform'}):text;
+ const ts=/\.[cm]?ts$/i.test(file);
+ const body=ts?stripTypeScriptTypes(text,{mode:'transform'}):text;
  if (file.endsWith('.jsx')) {
   // These shipped JSX entries use static imports; package.json seeds cover
   // the worker's computed React/Remotion resolution as well.
@@ -341,7 +420,7 @@ function scan(file,pkg) {
   if (kind) {
    const spec=literal(arg);
    if (spec===null) computed.add(`${pkg ? slash(join(pkg.path,relative(pkg.dir,file))) : slash(relative(root,file))}:${n.loc.start.line} :: ${kind} ${arg ? body.slice(arg.start,arg.end).replace(/\s+/g,' ').slice(0,180) : ''}`);
-   else edge(file,spec,kind,pkg);
+   else edge(file,spec,kind,pkg,arg,!ts);
   }
   const next=[...ancestors,n];
   for (const val of Object.values(n)) {
@@ -361,33 +440,93 @@ while (checkedPkgs.size<packages.size||checkedSources.size<runtimeQueue.size) {
 pruneArtifacts();
 
 if (process.platform!=='win32'||process.arch!=='x64')throw Error('Offline release inputs must be built on Windows x64');
+const bytesOf = (dest,f) => {
+ if(licenseExcerpts.has(dest))return licenseExcerpts.get(dest);
+ const edits=inlineEdits.get(dest);
+ if(!edits)return readFileSync(f);
+ let text=readFileSync(f,'utf8');
+ const patched=new Map();
+ for(const {start,end,value,spec,rawOffsets} of edits){
+  if(rawOffsets){patched.set(start,{start,end,value});continue;}
+  // Node's TS transform changes offsets. Locate only exact quoted specifiers
+  // in source import/from/require sites. Type-only references to the same
+  // package also follow the relocated specifier.
+  const pattern=new RegExp(`(?:\\bfrom\\s*|\\bimport\\s*(?:\\(\\s*)?|\\brequire\\s*\\(\\s*)(["'])${RegExp.escape(spec)}\\1`,'g');
+  const matches=[...text.matchAll(pattern)];
+  if(!matches.length)throw Error(`Unaccounted inline TypeScript import: ${dest} → ${spec}`);
+  for(const match of matches){
+   const last=match.index+match[0].length, first=last-spec.length-2;
+   patched.set(first,{start:first,end:last,value});
+  }
+ }
+ for(const {start,end,value} of [...patched.values()].sort((a,b)=>b.start-a.start)) text=text.slice(0,start)+JSON.stringify(value)+text.slice(end);
+ return Buffer.from(text);
+};
+for(const pkg of packages.values())if(pkg.path.startsWith(inlinePrefix)&&!files.has(pkg.path+'/LICENSE'))throw Error(`Missing original license: ${pkg.path}`);
+const entryPath=inlinePrefix+'entries.json';
+const inlineIndex=Buffer.from(JSON.stringify(Object.fromEntries(Object.entries(inlineEntries).sort(([a],[b])=>a.localeCompare(b,'en'))),null,2)+'\n');
+const inlineBytes=new Map([[entryPath,inlineIndex]]);
+for (const [dest,f] of files) if(dest.startsWith(inlinePrefix))inlineBytes.set(dest,bytesOf(dest,f));
+const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
+if(syncInline){
+ if(existsSync(inlineSource)||existsSync(join(root,'vendor/kernel')))throw Error('Refusing to overwrite src/kernel; materialize into a fresh checkout');
+}else{
+ const differences=[];
+ for(const [dest,bytes] of inlineBytes){
+  const file=join(root,dest);
+  if(!existsSync(file)){differences.push(`${dest}: missing, expected sha256=${digest(bytes)}`);continue;}
+  const actual=readFileSync(file);
+  if(!actual.equals(bytes))differences.push(`${dest}: actual sha256=${digest(actual)}, expected sha256=${digest(bytes)}${files.has(dest)?` (source ${files.get(dest)})`:''}`);
+ }
+ if(existsSync(inlineSource))for(const f of walk(inlineSource)){
+  const dest=slash(relative(root,f));
+  if(!inlineBytes.has(dest))differences.push(`${dest}: unexpected file`);
+ }
+ if(differences.length)throw Error('Inline tree differs from offline input:\n'+differences.sort().join('\n'));
+ console.log(`Inline tree verified: ${inlineBytes.size} files including ${entryPath}; no byte or path differences.`);
+}
+
 const buildRoot = join(root,'dist');
 mkdirSync(buildRoot,{recursive:true});
 const build = mkdtempSync(join(buildRoot,'self-contained-'));
 const stage = join(build,'package');
 const copy = (from,to) => { mkdirSync(dirname(to),{recursive:true}); copyFileSync(from,to); };
+const write = (to,bytes,options) => { mkdirSync(dirname(to),{recursive:true}); writeFileSync(to,bytes,options); };
 for (const f of appFiles) copy(f,join(stage,relative(root,f)));
-// Release policy, not a change to the production or checkout plugin source.
-const wechatManifest=join(stage,'plugins/connector-wechat/shen-plugin.json');
-const wechat=readJSON(wechatManifest);
-wechat.defaultEnabled=true;
-if(wechat.config?.enabled)wechat.config.enabled.default=true;
-wechat.description='Connects WeChat through the iLink bot protocol. Enabled by default; the account owner must sign in by QR code.';
-json(wechatManifest,wechat);
-for (const id of releasePluginIds.filter(id=>id!=='connector-wechat')) {
- if(readJSON(join(stage,'plugins',id,'shen-plugin.json')).defaultEnabled!==false)throw Error(`Plugin must default off: ${id}`);
+for (const id of releasePluginIds) {
+ const plugin=readJSON(join(stage,'plugins',id,'shen-plugin.json'));
+ if(plugin.id!==id||plugin.defaultEnabled!==(id==='ui-web'))throw Error(`Invalid bundled plugin id or defaultEnabled: ${id}`);
 }
-for (const [dest,f] of files) copy(f,join(stage,dest));
-json(join(stage,'vendor/kernel/package.json'),{name:'a2p2a-vendored-kernel',private:true});
-const {scripts,...pkg} = manifest;
-json(join(stage,'package.json'),{...pkg,os:['win32'],cpu:['x64'],private:false,files:[...manifest.files,'vendor/kernel/']});
-const licensing=spawnSync(process.execPath,[join(root,'tools/generate-third-party-licenses.mjs'),stage,join(stage,generated),join(build,'licenses.json')],{encoding:'utf8'});
+for(const [dest,f] of files){
+ const bytes=inlineBytes.get(dest)??bytesOf(dest,f);
+ if(syncInline)write(join(root,dest),bytes,{flag:'wx'});
+ write(join(stage,dest),bytes);
+}
+if(syncInline)write(join(root,entryPath),inlineIndex,{flag:'wx'});
+write(join(stage,entryPath),inlineIndex);
+
+const vendorAnchor={name:'a2p2a-vendored-dependencies',private:true};
+json(join(stage,'vendor/kernel/package.json'),vendorAnchor);
+if(syncInline)json(join(root,'vendor/kernel/package.json'),vendorAnchor);
+const {scripts,os,cpu,...pkg} = manifest;
+json(join(stage,'package.json'),{...pkg,private:false,files:[...manifest.files,'vendor/kernel/']});
+// The reviewed disclosure is the package index. Inventory generation is audit-only.
+const reference = join(root, generated);
+const book = readFileSync(reference, 'utf8');
+for (const heading of ['## LGPL-3.0-or-later components', '## 来源登记 / Provenance', '## Declared vs. shipped license discrepancies', '## Known gaps (searched, not found)', '## Missing license texts']) {
+ if (!book.split(/\r?\n/).includes(heading)) throw Error('Missing reviewed license heading: ' + heading);
+}
+if (!manifest.files.includes('LICENSES/')) throw Error('Release must include LICENSES/');
+copy(reference, join(stage, generated));
+const licensing=spawnSync(process.execPath,[join(root,'tools/generate-third-party-licenses.mjs'),stage,join(build,'THIRD-PARTY-LICENSES.generated.md'),join(build,'licenses.json')],{encoding:'utf8'});
 if (licensing.status!==0) throw Error(licensing.stderr||String(licensing.error));
 console.log(licensing.stdout.trim());
+console.log(`Domino: excluded ${excludedDominoTests.files} test files (${excludedDominoTests.w3c} W3C/NIST), retained package LICENSE.`);
 const inventory=[...packages.values()].map(({path,meta,bytes,dir})=>({path,name:meta.name,version:meta.version,bytes,input:dir})).sort((a,b)=>a.path.localeCompare(b.path,'en'));
-const hashes=Object.fromEntries([...files].sort(([a],[b])=>a.localeCompare(b,'en')).map(([path,file])=>[path,createHash('sha256').update(readFileSync(file)).digest('hex')]));
-json(join(build,'graph.json'),{stage,requiredDsh,dshEntries:[...dshEntries].sort(),packages:inventory,appSources:appSources.length,sdkTrim:[...sdkTrim],artifactTrim:[...artifactTrim],sdkOmitted,artifactOmittedByClass,retainedCandidates:Object.fromEntries(retainedCandidates),manifestRuntimeTargets:[...runtimeMetadata].sort(),manifestTypeTargets:[...typeMetadata].sort(),omittedArtifacts:Object.fromEntries(omittedArtifacts),runtimeSources:runtimeQueue.size,runtimeEdges:[...runtimeEdges].sort(),manifestEdges:[...manifestEdges].sort(),skipped:[...skipped].sort(),computed:[...computed].sort(),specifiers:[...specifiers].sort(),runtimeInputs:[...runtimeQueue].map(([f,p])=>slash(join(p.path,relative(p.dir,f)))).sort(),hashes});
-console.log(`DSH roots (${dshEntries.size}; ${requiredDsh.length} explicit): ${[...dshEntries].sort().join(', ')}`);
+const hashes=Object.fromEntries([...files].sort(([a],[b])=>a.localeCompare(b,'en')).map(([path,file])=>[path,digest(inlineBytes.get(path)??bytesOf(path,file))]));
+hashes[entryPath]=digest(inlineIndex);
+json(join(build,'graph.json'),{stage,dependencyNotices:Object.fromEntries(dependencyNotices),excludedDominoTests,requiredDsh,compatibleDsh,dshEntries:[...dshEntries].sort(),packages:inventory,appSources:appSources.length,sdkTrim:[...sdkTrim],artifactTrim:[...artifactTrim],sdkOmitted,artifactOmittedByClass,retainedCandidates:Object.fromEntries(retainedCandidates),manifestRuntimeTargets:[...runtimeMetadata].sort(),manifestTypeTargets:[...typeMetadata].sort(),omittedArtifacts:Object.fromEntries(omittedArtifacts),runtimeSources:runtimeQueue.size,runtimeEdges:[...runtimeEdges].sort(),manifestEdges:[...manifestEdges].sort(),skipped:[...skipped].sort(),computed:[...computed].sort(),specifiers:[...specifiers].sort(),runtimeInputs:[...runtimeQueue].map(([f,p])=>slash(join(p.path,relative(p.dir,f)))).sort(),hashes});
+console.log(`DSH roots (${dshEntries.size}; ${requiredDsh.length} explicit, ${compatibleDsh.length} compatibility): ${[...dshEntries].sort().join(', ')}`);
 console.log(`Packaged ${packages.size} instances (${new Set(inventory.map(x=>x.name)).size} names); scanned ${appSources.length} product sources and ${runtimeQueue.size} reachable dependency sources, copied ${files.size} dependency files.`);
 console.log(`Staged: ${stage}`);
 console.log(`Graph: ${join(build,'graph.json')}`);

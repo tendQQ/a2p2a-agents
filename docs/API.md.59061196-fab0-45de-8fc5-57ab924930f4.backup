@@ -1,0 +1,27 @@
+# ui-web local API contract
+
+The optional `ui-web` plugin serves HTTP only on `127.0.0.1` by default (configurable port; host should remain loopback). It prints a one-time URL containing its random token when started. All endpoints, including `/`, require authentication. The token is supplied either as `Authorization: Bearer <token>` or as the `?token=<token>` query parameter (use the header for API clients; avoid exposing query strings in logs). Responses are JSON unless noted. JSON request bodies are limited to 64 KiB.
+
+## `GET /`
+
+Returns a minimal standalone HTML API landing page. No external resources or scripts are loaded. Requires token.
+
+## `GET /state`
+
+Returns a snapshot of available kernel/API capabilities and current UI/API state. Response is an object with `ok: true`, session identifier, a `capabilities` object (including `submit`, `cancel`, and event-bus availability), and current state/status fields. Exact optional fields depend on which narrow kernel APIs are available. Requires token.
+
+## `GET /events`
+
+Opens a Server-Sent Events stream (`Content-Type: text/event-stream`). Event frames use `data: <JSON>\n\n`; JSON event objects retain their event `type` and associated fields. A heartbeat comment is sent periodically. Requires token.
+
+## `POST /say`
+
+Submits a message to the current frontend session. Request content type: `application/json`; body: `{"text":"message text"}` (optional `sessionId` may select an available session). Response is a JSON object describing the submission, normally `{ "ok": true, ... }`; unavailable kernel submit capability returns HTTP 503. Invalid JSON/arguments return an error JSON response. Requires token.
+
+## `POST /cancel`
+
+Cancels the current active turn. Request content type: `application/json`; body may be `{}`. Response is a JSON object describing the cancellation, normally `{ "ok": true, ... }`; unavailable cancel capability returns HTTP 503. Requires token.
+
+## Errors
+
+Unknown routes return HTTP 404 with `{ "ok": false, "error": "..." }`. Missing/invalid token is rejected with HTTP 401. Oversized request bodies are rejected with HTTP 413 where the connection remains available. API is local-only; do not expose it beyond loopback.

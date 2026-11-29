@@ -1,0 +1,220 @@
+// Offline release builder. Run via `npm run bundle` (see PUBLISH.md).
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { createRequire, isBuiltin } from 'node:module';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
+
+const root = dirname(import.meta.dirname);
+const modules = join(root, 'node_modules');
+const acorn = createRequire(import.meta.url)('internal/deps/acorn/acorn/dist/acorn');
+const source = /\.(?:mjs|cjs|js)$/;
+const readJSON = p => JSON.parse(readFileSync(p, 'utf8'));
+const slash = p => p.replaceAll(sep, '/');
+const under = (base, p) => { const r = relative(base, p); return !isAbsolute(r) && r.split(sep)[0] !== '..'; };
+const target = {os:['win32'],cpu:['x64']}; // this snapshot has only the Windows x64 session-lock binding
+const releaseFiles = readJSON(join(root, 'package.json')).files;
+const generated = 'THIRD-PARTY-LICENSES.md';
+const appFiles = new Set();
+const queue = [];
+const included = new Set();
+const packages = new Map();
+const skipped = new Set();
+const dynamic = new Set();
+const dshEntries = new Set();
+const specifiers = new Set();
+
+function* walk(p) {
+ const st = lstatSync(p);
+ if (st.isSymbolicLink()) throw Error(`Will not follow link: ${p}`);
+ if (!st.isDirectory()) { yield p; return; }
+ for (const entry of readdirSync(p).sort()) {
+  if (entry === 'node_modules' || entry === '.git' || entry === '.npmrc' || entry.endsWith('.backup')) continue;
+  yield* walk(join(p, entry));
+ }
+}
+
+// All published JS files are roots, including dynamic plugin manifest entries.
+for (const item of ['LICENSE', ...releaseFiles]) {
+ if (item === generated) continue;
+ for (const file of walk(join(root, item))) {
+  appFiles.add(file);
+  if (source.test(file)) queue.push(file);
+ }
+}
+
+function owner(file) {
+ const p = slash(relative(modules, file));
+ const parts = p.split('/');
+ const end = parts.lastIndexOf('node_modules') + 1;
+ return join(modules, ...parts.slice(0, end + (parts[end].startsWith('@') ? 2 : 1)));
+}
+function mark(file) {
+ if (included.has(file)) return;
+ if (!statSync(file).isFile() || lstatSync(file).isSymbolicLink()) throw Error(`Not a regular input file: ${file}`);
+ included.add(file);
+ if (source.test(file)) queue.push(file);
+}
+function packageName(spec) { return spec.split('/').slice(0, spec.startsWith('@') ? 2 : 1).join('/'); }
+const pi = '@earendil-works/pi-ai';
+const isForbidden = name => /^(?:@types\/|@aws-sdk\/|@smithy\/|aws-sdk$|node-pty$|@google\/genai$|@anthropic-ai\/sdk$|@vscode\/ripgrep(?:-|$)|@deepseek-ai\/(?:dsh$|dsh-client-|dsh-experimental-client-|dsh-web-(?:frontend|app)$|dsh-terminal(?:-|$)|dsh-cordis-client-runner$|dsh-host-frontend-static$|libreoffice-kit))/.test(name);
+
+// Native protocols/interactive provider auth are not exposed by providersFor():
+// the product always supplies an explicit api:'openai-completions'. Keep the
+// eager provider catalogue, but don't walk its unused wire implementations.
+function excludedPiEdge(p, spec, kind) {
+ return kind === 'dynamic-import' && /^dist\/api\/(?!openai-completions\.lazy\.js$)[^/]+\.lazy\.js$/.test(p)
+  && spec === './' + p.split('/').at(-1).replace('.lazy.js', '.js');
+}
+function usePackage(dir, file) {
+ if (packages.has(dir)) return;
+ const meta = readJSON(join(dir, 'package.json'));
+ if (isForbidden(meta.name)) throw Error(`Excluded package is reachable: ${meta.name} via ${file}`);
+ packages.set(dir, meta);
+ const files = [...walk(dir)];
+ if (meta.name === pi) {
+  // pi-ai exports multiple protocols, but only reached JS is required. Keep
+  // its data table (read by runtime.mjs) and all original notices/metadata.
+  for (const f of files) {
+   const p = slash(relative(dir, f));
+   if (p.startsWith('dist/providers/data/') || /^[^/]+$/.test(p) && !source.test(p)) mark(f);
+  }
+ } else {
+  // Published-file granularity for other packages: keep assets/conditional files
+  // byte-identical, but resolve dependencies starting from reached JS entries.
+  for (const f of files) {
+   const p = slash(relative(dir,f));
+   if (/\.d\.[cm]?ts$|\.map$/.test(p)) continue;
+   if (['openai','zod'].includes(meta.name) && p.startsWith('src/')) continue;
+   if (meta.name === '@mixmark-io/domino' && /^(?:test|\.yarn)\//.test(p)) continue;
+   included.add(f);
+  }
+  // Most package manifests are useful as a conservative safety net for hidden
+  // dynamic resolution. Do not recurse into optional or peer metadata blindly.
+  for (const dep of Object.keys(meta.dependencies ?? {})) {
+   if (dep.startsWith('@types/')) continue;
+   // Imported runtime variants are resolved through the graph. The manifest
+   // alone also keeps dependencies used by package-internal computed requires.
+   const parent = dirname(file) === dir ? file : join(dir, 'package.json');
+   let dir2 = dirname(parent);
+   for (;;) {
+    const candidate = join(dir2, 'node_modules', dep);
+    if (existsSync(join(candidate, 'package.json'))) { usePackage(candidate, file); break; }
+    if (dir2 === root) throw Error(`${meta.name} declares ${dep}, absent from offline inputs`);
+    dir2 = dirname(dir2);
+   }
+  }
+ }
+}
+
+function edge(file, spec, kind) {
+ if (isBuiltin(spec)) return;
+ const inside = under(modules, file);
+ const dir = inside && owner(file);
+ const meta = dir && packages.get(dir);
+ const p = dir && slash(relative(dir, file));
+ const occurrence = `${slash(relative(root, file))} :: ${kind} ${spec}`;
+ specifiers.add(occurrence);
+ if (meta?.name === pi && excludedPiEdge(p, spec, kind)) { skipped.add(occurrence); return; }
+ // The Win x64 release uses the same native Sharp backend as the old install.
+ if (meta?.name === 'sharp' && spec.startsWith('@img/sharp-') && !spec.startsWith('@img/sharp-win32-x64/')) {
+  skipped.add(occurrence); return;
+ }
+ if (meta?.name === 'koffi' && spec.startsWith('@koromix/') && spec !== '@koromix/koffi-win32-x64') {
+  skipped.add(occurrence); return;
+ }
+ // Direct forbidden references cannot be silently dropped.
+ if (isForbidden(packageName(spec))) throw Error(`Forbidden runtime edge: ${occurrence}`);
+ let target;
+ try {
+  target = kind === 'require' || kind === 'loadDsh'
+   ? createRequire(file).resolve(spec)
+   : fileURLToPath(import.meta.resolve(spec, pathToFileURL(file).href));
+  if (!statSync(target, {throwIfNoEntry:false})?.isFile()) throw Error('Resolved file does not exist');
+ } catch (error) {
+  throw Error(`Unresolved runtime edge: ${occurrence}: ${error.message}`, {cause:error});
+ }
+ if (!under(modules, target)) {
+  if (!appFiles.has(target)) throw Error(`Resolved outside release: ${occurrence}: ${target}`);
+  return;
+ }
+ usePackage(owner(target), target);
+ mark(target);
+ // Full-copy packages may already have inserted the file; still scan the reached entry.
+ if (source.test(target)) queue.push(target);
+}
+
+const literal = n => n?.type === 'Literal' && typeof n.value === 'string' ? n.value
+ : n?.type === 'TemplateLiteral' && n.expressions.length === 0 ? n.quasis[0].value.cooked : null;
+const loaded = new Set();
+function scan(file) {
+ if (loaded.has(file)) return;
+ loaded.add(file);
+ const body = readFileSync(file, 'utf8');
+ let ast;
+ try { ast = acorn.parse(body, {ecmaVersion:'latest',sourceType:'module',allowHashBang:true,locations:true}); }
+ catch { ast = acorn.parse(body, {ecmaVersion:'latest',sourceType:'script',allowHashBang:true,locations:true}); }
+ function visit(n, ancestors) {
+  let arg, kind;
+  switch (n.type) {
+   case 'ImportDeclaration': case 'ExportNamedDeclaration': case 'ExportAllDeclaration':
+    if (n.source) { arg = n.source; kind = 'import'; }
+    break;
+   case 'ImportExpression': arg = n.source; kind = 'dynamic-import'; break;
+   case 'CallExpression': {
+    const name = n.callee.name;
+    if (['require','createLazyRequire','__require'].includes(name) ||
+     ['require','require2'].includes(n.callee.object?.name) && n.callee.property?.name === 'resolve') {
+     arg = n.arguments[0]; kind = 'require';
+    } else if (name === 'loadDsh') {
+     const values = literal(n.arguments[0]) !== null ? [literal(n.arguments[0])]
+      : ancestors.findLast(a => a.type === 'ForOfStatement' && a.left.declarations?.[0]?.id.name === n.arguments[0]?.name)?.right?.elements?.map(literal);
+     if (!values?.length || values.some(v => !v || !/^[a-z0-9-]+$/.test(v))) throw Error(`Unaccounted loadDsh at ${file}:${n.loc.start.line}`);
+     for (const name of values) { dshEntries.add(name); edge(file, '@deepseek-ai/' + name, 'loadDsh'); }
+    }
+    break;
+   }
+  }
+  if (kind) {
+   const spec = literal(arg);
+   if (spec === null) dynamic.add(`${slash(relative(root,file))}:${n.loc.start.line} :: ${kind} ${arg ? body.slice(arg.start,arg.end).replace(/\s+/g,' ').slice(0,180) : ''}`);
+   else edge(file, spec, kind);
+  }
+  const next = [...ancestors, n];
+  for (const val of Object.values(n)) {
+   if (Array.isArray(val)) { for (const child of val) if (child?.type) visit(child, next); }
+   else if (val?.type) visit(val, next);
+  }
+ }
+ visit(ast, []);
+}
+for (let i = 0; i < queue.length; i++) scan(queue[i]);
+
+const buildRoot = join(root, 'dist');
+mkdirSync(buildRoot, {recursive:true});
+const build = mkdtempSync(join(buildRoot, 'self-contained-'));
+const stage = join(build, 'package');
+const kernel = join(stage, 'vendor', 'kernel');
+const writeJSON = (p, data) => writeFileSync(p, JSON.stringify(data, null, 2) + '\n');
+const copy = (from, to) => { mkdirSync(dirname(to), {recursive:true}); copyFileSync(from, to); };
+for (const file of appFiles) copy(file, join(stage, relative(root, file)));
+for (const file of included) copy(file, join(kernel, 'node_modules', relative(modules, file)));
+writeJSON(join(kernel, 'package.json'), {name:'a2p2a-vendored-kernel',private:true});
+const pkg = readJSON(join(root,'package.json'));
+for (const field of ['dependencies','peerDependencies','optionalDependencies','bundledDependencies','bundleDependencies','devDependencies']) {
+ if (Object.keys(pkg[field] ?? {}).length) throw Error('Release may not declare ' + field);
+}
+const {scripts, ...manifest} = pkg;
+writeJSON(join(stage,'package.json'), {...manifest,...target,private:false,files:[...releaseFiles,'vendor/kernel/']});
+const licensing = spawnSync(process.execPath, [join(root,'tools/generate-third-party-licenses.mjs'),stage,join(stage,generated),join(build,'licenses.json')], {encoding:'utf8'});
+if (licensing.status !== 0) throw Error(licensing.stderr || String(licensing.error));
+console.log(licensing.stdout.trim());
+const inventory = [...packages].map(([dir,meta])=>({name:meta.name,version:meta.version,path:slash(relative(modules,dir))})).sort((a,b)=>a.path.localeCompare(b.path,'en'));
+const hashes = Object.fromEntries([...included].sort().map(file=>[slash(relative(modules,file)),createHash('sha256').update(readFileSync(file)).digest('hex')]));
+writeJSON(join(build,'graph.json'), {stage,dshEntries:[...dshEntries].sort(), packages:inventory,appSources:[...appFiles].filter(p=>source.test(p)).length, scannedFiles:loaded.size, skipped:[...skipped].sort(), dynamic:[...dynamic].sort(), specifiers:[...specifiers].sort(), hashes});
+console.log(`DSH roots (${dshEntries.size}): ${[...dshEntries].sort().join(', ')}`);
+console.log(`Packaged ${packages.size} package instances; scanned ${loaded.size} JS files, copied ${included.size} kernel files without editing upstream bytes.`);
+console.log(`Staged: ${stage}`);
+console.log(`Graph: ${join(build,'graph.json')}`);
+writeJSON(join(buildRoot,'self-contained-latest.json'),{stage});

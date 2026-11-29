@@ -1,0 +1,25 @@
+// Check the release allowlist and launcher without building or publishing a package.
+import assert from 'node:assert/strict';
+import {readFileSync,existsSync,readdirSync} from 'node:fs';
+import {join} from 'node:path';
+
+const root=join(import.meta.dirname,'..');
+const pkg=JSON.parse(readFileSync(join(root,'package.json'),'utf8'));
+for(const name of ['bin/','src/','a2p2a.cmd','NOTICE.md','THIRD-PARTY-LICENSES.md','PUBLISH.md','docs/API.md','docs/DRIVER.md'])assert(pkg.files.includes(name),name);
+const bundled=['connector-wechat','desktop-win','driver-echo','ui-web','web-search'];
+assert.deepEqual(pkg.files.filter(name=>name.startsWith('plugins')).sort(),bundled.map(id=>`plugins/${id}/`));
+assert(!pkg.files.some(name=>name.includes('_removed-plugins')));
+assert.equal(pkg.private,true,'source snapshot must not be published in place');
+assert.deepEqual(pkg.dependencies,{});
+assert.equal(pkg.optionalDependencies,undefined);
+assert.equal(pkg.bundledDependencies,undefined);
+assert.equal(pkg.bin?.a2p2a,'bin/shen.mjs');
+assert(!pkg.bin?.shen&&!pkg.bin?.shen2&&!pkg.files.includes('shen2.cmd'));
+for(const name of ['a2p2a.cmd','bin/shen.mjs'])assert(existsSync(join(root,name)),name);
+assert.deepEqual(readdirSync(join(root,'plugins')).sort(),bundled);
+for(const id of bundled){
+ const manifest=JSON.parse(readFileSync(join(root,'plugins',id,'shen-plugin.json'),'utf8'));
+ assert.equal(manifest.id,id);
+ assert.equal(manifest.defaultEnabled,false);
+}
+console.log('PASS: connector-wechat, desktop-win, driver-echo, ui-web and web-search are packaged and disabled by default; launchers and API docs retained.');

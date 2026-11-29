@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+const root=path.resolve(import.meta.dirname,'..');
+const fixture=path.join(root,'tools','fake-mcp-server.mjs');
+const home=fs.mkdtempSync(path.join(import.meta.dirname,'mcp-startup-'));
+fs.writeFileSync(path.join(home,'mcp.json'),JSON.stringify([{serverName:'fake',transport:'stdio',command:process.execPath,args:[fixture]}]));
+const mcpTest=spawnSync(process.execPath,[path.join(import.meta.dirname,'mcp-test.mjs')],{cwd:home,encoding:'utf8',timeout:60000,env:{...process.env,SHEN_HOME:home,SHEN_API_KEY:'mock',SHEN_DSH_ANCHOR:process.env.SHEN_DSH_ANCHOR},windowsHide:true});
+assert.equal(mcpTest.status,0,mcpTest.stderr||mcpTest.stdout);
+assert.match(mcpTest.stdout,/shen mcp test: OK/);
+console.log(mcpTest.stdout.trim());
+const {createServer}=await import('node:http');
+const server=createServer((req,res)=>res.end('ok'));
+await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+try{
+ const url=`http://127.0.0.1:${server.address().port}/`;
+ const fetchTest=spawnSync(process.execPath,['--input-type=module','-e',`import {fetchFollowing} from './src/web-tools.mjs'; const x=await fetchFollowing('${url}'); if(!x.text.includes('ok')) throw Error('unexpected payload'); console.log('SSRF guard + local synthetic fetch test passed');`],{cwd:root,encoding:'utf8',timeout:30000,env:{...process.env,SHEN_DSH_ANCHOR:process.env.SHEN_DSH_ANCHOR},windowsHide:true});
+ assert.equal(fetchTest.status,0,fetchTest.stderr||fetchTest.stdout);console.log(fetchTest.stdout.trim());
+}finally{await new Promise(resolve=>server.close(resolve));}

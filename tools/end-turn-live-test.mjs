@@ -63,7 +63,7 @@ for(const withMessage of [false,true]){
   try{
    const webTools=kernel.ctx.get('tools').schemas().map(t=>t.name).sort();
    assert.ok(webTools.includes('web_fetch'),JSON.stringify(webTools));
-   if(fixture)assert.ok(webTools.includes('mcp__fake__echo'),JSON.stringify(webTools));
+   if(fixture)assert.ok(webTools.includes('fake_echo'),JSON.stringify(webTools));
    const png=join(home,'tiny.png');
    writeFileSync(png,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64'));
    const image=await kernel.createUserMessage('image probe',[{path:png}]);

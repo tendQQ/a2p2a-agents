@@ -1,11 +1,13 @@
+import './host-peer-test-setup.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {mkdtempSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {encryptAesEcb,decryptAesEcb,aesEcbPaddedSize,parseAesKey,aesKeyField,
+
+const {encryptAesEcb,decryptAesEcb,aesEcbPaddedSize,parseAesKey,aesKeyField,
  uploadMedia,mediaItem,readMediaItem,downloadMedia,saveIncomingMedia,
- ITEM_IMAGE,ITEM_FILE,UPLOAD_IMAGE,UPLOAD_FILE} from '../plugins/connector-wechat/media.mjs';
+ ITEM_IMAGE,ITEM_FILE,UPLOAD_IMAGE,UPLOAD_FILE}=await import('../plugins/connector-wechat/media.mjs');
 
 /**
  * #2 微信收发图片/文件的协议实现必须真的对。

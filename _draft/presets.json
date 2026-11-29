@@ -1,0 +1,20 @@
+[
+  {
+    "name": "快",
+    "note": "草稿：明确、低风险的日常任务；优先响应速度。",
+    "model": "<FAST_MODEL>",
+    "effort": "off"
+  },
+  {
+    "name": "标准",
+    "note": "草稿：常规分析与实施；沿用模型默认思考强度。",
+    "model": "<DEFAULT_MODEL>",
+    "effort": ""
+  },
+  {
+    "name": "深思",
+    "note": "草稿：复杂推理、疑难排查或高风险复核；需要更充分验证。",
+    "model": "<DEEP_MODEL>",
+    "effort": "high"
+  }
+]

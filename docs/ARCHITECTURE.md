@@ -27,7 +27,7 @@ bin/shen.mjs                 启动、CLI、斜杠命令、渲染（唯一的入
   │
   └── plugins/ 插件层          摘掉任何一个，a2p2a 都还能启动、还能对话、还能读写文件
 
-        connector-wechat                    随包预装的微信通道（默认开启，须扫码登录）
+        connector-wechat                    随包预装的微信通道（默认关闭，须扫码登录）
         （其他插件按需安装，见 README）
         （内置**通用技能**在 `src/builtin-skills/`：六篇写插件手法 + 本体地图，装进脑库后只进索引）
         （示例插件 hello / demo-process / demo-python / connector-demo 已挪到 tools/fixtures/plugins/ 当测试夹具）

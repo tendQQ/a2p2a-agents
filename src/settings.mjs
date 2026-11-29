@@ -1,6 +1,7 @@
 import {t} from './i18n.mjs';
 import {loadRegistry,updateModel,addModel,removeModel,resolveModel,useModel,saveKey,loadKeys,modelsPath,credentialsPath} from './models.mjs';
 import {chooseFromList} from './menu.mjs';
+import {marketDescription,marketDetails} from './plugins/market.mjs';
 
 /**
  * 设置界面（上下选择、空格进入）。
@@ -202,6 +203,31 @@ export async function runSettings({home,io,knowledge,wechat,probe,onModelChange,
   * 名单与 `/plugins` 同一份真相（注入的 pluginsApi.list 就是 hostRef.list()）。
   * 如实说明生效时机：开关立刻生效，但已经挂上的会话要 /new 才带得上新工具/命令。
   */
+ async function downloadMenu(market){
+  void market.refresh();
+  while(true){
+   const {rows}=market.snapshot();
+   const choice=await pick(t('market.download'),[
+    ...rows.map(row=>({label:row.id,value:row.id,hint:`${marketDescription(row)} ${marketDetails(row)}`})),
+    {label:t('settings.pick-model.back'),value:'__back'},
+   ]);
+   if(!choice||choice.value==='__back')return;
+   const row=rows.find(item=>item.id===choice.value);
+   if(!row.supported){io.print(t('market.unsupported',{id:row.id}));await io.beat?.(350);continue;}
+   if(row.installed){io.print(t('cli.plugin.already-installed',{id:row.id}));await io.beat?.(350);continue;}
+   const confirmation=await pick(market.preview(row),[
+    {label:t('settings.pick-model.back'),value:'__back'},
+    {label:t('market.confirm',{id:row.id}),value:'confirm'},
+   ]);
+   if(confirmation?.value!=='confirm')continue;
+   try{
+    const status=await market.install(row.id,{reviewed:row,preview:false,write:line=>io.print(line),warn:line=>io.print(line)});
+    if(status===0)io.print(t('market.restart'));
+   }catch(error){io.print(`✖ ${error.message}`);}
+   await io.beat?.(350);
+  }
+ }
+
  async function pluginsMenu(){
   if(!pluginsApi?.list){io.print(t('settings.plugins-menu.plugin-list-unavailable-run'));return;}
   // 状态**如实**显示：不许把 broken/缺运行环境 说成"已关"（那是两回事，用户分得清）
@@ -211,10 +237,12 @@ export async function runSettings({home,io,knowledge,wechat,probe,onModelChange,
    const rows=pluginsApi.list();
    const choice=await pick(t('settings.choice.plugins'),[
     ...rows.map(row=>({label:`${row.state==='ready'?'●':'○'} ${row.id}`,value:`toggle:${row.id}`,
-     hint:`${row.name}｜${STATE_LABEL[row.state]||row.state}${row.tools?t('settings.choice.arg1-tools', {arg1: `${row.tools}`}):''}${row.commands?t('settings.choice.arg1-commands', {arg1: `${row.commands}`}):''}${row.detail?`｜${row.detail}`:''}`})),
+     hint:`${row.name}${row.version?` v${row.version}`:''}｜${STATE_LABEL[row.state]||row.state}${row.tools?t('settings.choice.arg1-tools', {arg1: `${row.tools}`}):''}${row.commands?t('settings.choice.arg1-commands', {arg1: `${row.commands}`}):''}${row.detail?`｜${row.detail}`:''}`})),
+    ...(pluginsApi.market?[{label:t('market.download'),value:'download'}]:[]),
     {label:t('settings.pick-model.back'),value:'back'},
    ]);
    if(!choice||choice.value==='back')return;
+   if(choice.value==='download'){await downloadMenu(pluginsApi.market);continue;}
    const id=String(choice.value).replace(/^toggle:/,'');
    const row=rows.find(item=>item.id===id);
    const on=row?.state!=='ready';

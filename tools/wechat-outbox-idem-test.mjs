@@ -1,3 +1,4 @@
+import './host-peer-test-setup.mjs';
 /**
  * outbox 幂等 + 片级不重复（不发真微信：只连本地假 iLink）。
  *

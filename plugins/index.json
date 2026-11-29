@@ -1,0 +1,184 @@
+{
+  "schema": 1,
+  "updated": "2026-11-29T04:26:21Z",
+  "plugins": [
+    {
+      "id": "browser-cdp",
+      "name": "Browser CDP gaps",
+      "description": "Upload and download files through the CDP browser.",
+      "repo": "tendQQ/a2p2a-plugin-browser-cdp",
+      "version": "1.0.0",
+      "platforms": [
+        "win32",
+        "linux",
+        "darwin"
+      ],
+      "requires": {
+        "commands": [],
+        "config": [
+          "Chromium-based browser (SHEN_BROWSER for a custom path)"
+        ]
+      },
+      "notes": "Keeps downloads scoped to the workspace.",
+      "bundled": false
+    },
+    {
+      "id": "code-search",
+      "name": "Code Search (ripgrep)",
+      "description": "Search code within a workspace.",
+      "repo": "tendQQ/a2p2a-plugin-code-search",
+      "version": "1.0.0",
+      "platforms": [
+        "win32",
+        "linux",
+        "darwin"
+      ],
+      "requires": {
+        "commands": [
+          "rg (ripgrep)"
+        ],
+        "config": []
+      },
+      "notes": "Ripgrep must be on PATH.",
+      "bundled": false
+    },
+    {
+      "id": "connector-wechat",
+      "name": "WeChat Channel",
+      "description": "Connects WeChat through the iLink bot protocol. Disabled by default; the account owner must sign in by QR code.",
+      "repo": "tendQQ/a2p2a-plugin-connector-wechat",
+      "version": "1.0.0",
+      "platforms": [
+        "win32",
+        "linux",
+        "darwin"
+      ],
+      "requires": {
+        "commands": [],
+        "config": []
+      },
+      "notes": "Bundled and disabled by default. Scan a QR code to sign in.",
+      "bundled": true
+    },
+    {
+      "id": "desktop-win",
+      "name": "Windows Desktop Minimal",
+      "description": "Capture the Windows screen and use guarded coordinate gestures.",
+      "repo": "tendQQ/a2p2a-plugin-desktop-win",
+      "version": "0.2.0",
+      "platforms": [
+        "win32"
+      ],
+      "requires": {
+        "commands": [
+          "powershell.exe"
+        ],
+        "config": []
+      },
+      "notes": "Text clicks require an OCR result.",
+      "bundled": false
+    },
+    {
+      "id": "driver-echo",
+      "name": "Echo Driver",
+      "description": "Try backend progress and task receipts offline.",
+      "repo": "tendQQ/a2p2a-plugin-driver-echo",
+      "version": "1.0.0",
+      "platforms": [
+        "win32",
+        "linux",
+        "darwin"
+      ],
+      "requires": {
+        "commands": [],
+        "config": []
+      },
+      "notes": "No model or key needed.",
+      "bundled": false
+    },
+    {
+      "id": "pdf-edit",
+      "name": "PDF 编辑（pdf-lib）",
+      "description": "Merge, split, rotate and watermark PDFs.",
+      "repo": "tendQQ/a2p2a-plugin-pdf-edit",
+      "version": "1.0.0",
+      "platforms": [
+        "win32",
+        "linux",
+        "darwin"
+      ],
+      "requires": {
+        "commands": [],
+        "config": [
+          "fontFile (optional TTF for CJK watermarks)"
+        ],
+        "packages": [
+          "pdf-lib@1.17.1",
+          "@pdf-lib/fontkit@1.1.1"
+        ]
+      },
+      "notes": "Requires separately provisioned npm packages.",
+      "bundled": false
+    },
+    {
+      "id": "ui-web",
+      "name": "Web API Shell",
+      "description": "Open the local token-protected web API.",
+      "repo": "tendQQ/a2p2a-plugin-ui-web",
+      "version": "1.1.0",
+      "platforms": [
+        "win32",
+        "linux",
+        "darwin"
+      ],
+      "requires": {
+        "commands": [],
+        "config": []
+      },
+      "notes": "Bundled and enabled by default in a2p2a-agents.",
+      "bundled": true
+    },
+    {
+      "id": "vision-gemini",
+      "name": "Gemini Native Video and Audio Analysis",
+      "description": "Analyze video and audio with Gemini.",
+      "repo": "tendQQ/a2p2a-plugin-vision-gemini",
+      "version": "1.0.0",
+      "platforms": [
+        "win32",
+        "linux",
+        "darwin"
+      ],
+      "requires": {
+        "commands": [
+          "ffmpeg (for clipping and audio extraction)"
+        ],
+        "config": [
+          "SHEN_GEMINI_KEY"
+        ]
+      },
+      "notes": "Requires a Gemini endpoint that accepts media.",
+      "bundled": false
+    },
+    {
+      "id": "web-search",
+      "name": "Web Search",
+      "description": "Search the web and batch backend queries.",
+      "repo": "tendQQ/a2p2a-plugin-web-search",
+      "version": "1.0.0",
+      "platforms": [
+        "win32",
+        "linux",
+        "darwin"
+      ],
+      "requires": {
+        "commands": [],
+        "config": [
+          "SHEN_API_KEY (DeepSeek search)"
+        ]
+      },
+      "notes": "Supports Bing fallback.",
+      "bundled": false
+    }
+  ]
+}

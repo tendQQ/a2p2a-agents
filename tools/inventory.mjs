@@ -62,7 +62,7 @@ if(windows){
   try{child.kill();}catch{}
  }catch{windowsTools=[];}
 }
-const back=[...backendTools({workspace:knowledge.listWorkspaces()[0],knowledge,taskId:1,hasWebSearch:false}),...pluginBack];
+const back=[...backendTools({workspace:knowledge.listWorkspaces()[0],knowledge,taskId:1,home,hasWebSearch:false}),...pluginBack];
 
 const describe=tool=>String(tool.description||'').split(/[。；\n]|\.\s/)[0].slice(0,60);
 const fmt=list=>list.map(tool=>`| \`${tool.name}\` | ${describe(tool)} |`).join('\n');

@@ -63,6 +63,11 @@ check('unset 第二个键也真删掉',readConfig().customRoot===undefined,JSON.
 r=shen('config','set','language','en');
 check('config set 后该键在列表里被标成"文件里写的"',r.code===0&&(()=>{const out=shen('config').out;return /\*\s+language = "en"/.test(out);})(),shen('config').out.slice(0,240));
 
+assert.match(shen('--help').out,/a2p2a \[command \| question\]/,'saved language applies on the next process');
+r=shen('config','unset','language');
+assert.equal(r.code,0);
+assert.equal(readConfig().language,undefined);
+
 // ── MCP ─────────────────────────────────────────────────────────────────────
 r=shen('mcp');
 check('shen2 mcp 能起来（空清单也给说法）',r.code===0&&/mcp\.json/.test(r.out),r.out.slice(0,200));

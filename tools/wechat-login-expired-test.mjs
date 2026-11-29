@@ -1,3 +1,4 @@
+import './host-peer-test-setup.mjs';
 /**
  * 「登录过期了还报已登录」的回归测试（插件层）。
  *

@@ -1,3 +1,4 @@
+import './host-peer-test-setup.mjs';
 /**
  * 「已登录就别再起二维码轮询」的回归测试（插件层）。
  *

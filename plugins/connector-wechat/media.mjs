@@ -1,4 +1,4 @@
-import {configDefaults} from '../../src/config.mjs';
+import {configDefaults} from 'a2p2a-agents/host';
 import {t} from './translate.mjs';
 import {createCipheriv,createDecipheriv,randomBytes,createHash} from 'node:crypto';
 import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';

@@ -1,3 +1,4 @@
+import './host-peer-test-setup.mjs';
 /**
  * 「正在回微信消息时被打断 → 微信里连收多条重复内容」的复现 + 回归。
  *

@@ -485,7 +485,7 @@ export function installMcpSlimmers(ctx,{
   //   后果实测过：第二个 agent 因段名重复直接起不来，A 会话的段和工具串进 B 会话。
   const original=tools.register;
   const patched=function register(definition){
-   if(definition&&typeof definition.name==='string'&&definition.name.startsWith('mcp__')){
+   if(definition&&typeof definition.name==='string'&&definition.name.startsWith('mcp__')&&!definition.description?.startsWith('[mcp:')){
     try{
      // ① 完整版先落盘（**投影之前**的那份）：砍掉的参数得能在磁盘上查到，不然就是真丢了
      if(fullDir){

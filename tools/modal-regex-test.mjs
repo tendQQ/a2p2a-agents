@@ -17,8 +17,9 @@ const vendor=process.env.SHEN_TEST_DESKTOP_VENDOR;
 if(!vendor){
  const pkg=JSON.parse(readFileSync(join(root,'package.json'),'utf8'));
  assert.deepEqual(pkg.files.filter(path=>/^vendor(?:\/|$)/.test(path)),[],'No standalone Windows vendor files are in the source release allowlist');
- assert.ok(pkg.files.includes('plugins/desktop-win/'),'The desktop worker is shipped instead');
- console.log('PASS: desktop vendor is excluded; desktop-win is shipped. Legacy modal regex is tested only with an explicit SHEN_TEST_DESKTOP_VENDOR.');
+ assert.ok(!pkg.files.includes('plugins/desktop-win/'),'The desktop plugin is external to the main release');
+ JSON.parse(readFileSync(join(root,'plugins/desktop-win/shen-plugin.json'),'utf8'));
+ console.log('PASS: desktop vendor is excluded; desktop-win source is retained but not bundled. Legacy modal regex is tested only with an explicit SHEN_TEST_DESKTOP_VENDOR.');
  process.exit(0);
 }
 const file=join(vendor,'dist','tools','desktop-state.js');

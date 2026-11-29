@@ -1,3 +1,4 @@
+import './host-peer-test-setup.mjs';
 /**
  * C4 入口失败分级的验收（真跑，不睡觉——等的是真实时间，不是假的）。
  *
@@ -14,9 +15,10 @@ import {createServer} from 'node:http';
 import {mkdtempSync,mkdirSync,readFileSync,existsSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {
+
+const {
  startWechatChannel,saveWechat,classifyReadFailure,channelHealthPath,readErrorsPath,DEAD_AFTER_MS,
-} from '../plugins/connector-wechat/protocol.mjs';
+}=await import('../plugins/connector-wechat/protocol.mjs');
 
 const fail=[];
 function check(name,ok,detail=''){

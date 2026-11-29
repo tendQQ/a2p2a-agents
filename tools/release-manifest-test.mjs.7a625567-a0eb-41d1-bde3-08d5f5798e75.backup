@@ -1,0 +1,58 @@
+/**
+ * 发布清单守卫：**内置插件和 Windows 启动器必须真的发出去**。
+ *
+ * 用户口径（2026-10-17，另一模型指出）："npm 发布清单漏掉所有内置插件和 Windows 启动器"。
+ * 核实结果：`package.json` 的 `files` 里确实没有 `plugins/`，打包脚本 `tools/bundle.mjs`
+ * 也只拷 bin/src/a2p2a.cmd → 发出去的包是**空壳**（网页界面、微信、MCP、浏览器全是插件）。
+ *
+ * 断言（源码级，跑得快）：
+ *   ① package.json 的 files 覆盖 bin/src/plugins/a2p2a.cmd
+ *   ② bundle.mjs 真的把 plugins 拷进 dist
+ *   ③ 产品里至少还有 5 个插件，且网页界面 / 微信 / MCP 这些关键插件都在
+ *   ④ bin 入口存在且 bin 字段指向它（否则 Windows 上没有 a2p2a 命令）
+ */
+import assert from 'node:assert/strict';
+import {readFileSync,existsSync,readdirSync} from 'node:fs';
+import {dirname,join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const root=join(dirname(fileURLToPath(import.meta.url)),'..');
+const pkg=JSON.parse(readFileSync(join(root,'package.json'),'utf8'));
+const bundle=readFileSync(join(root,'tools','bundle.mjs'),'utf8');
+const fail=[];
+function check(name,ok,detail=''){
+ if(ok){process.stdout.write(`  ✔ ${name}\n`);return;}
+ fail.push(`${name}${detail?`：${detail}`:''}`);
+ process.stdout.write(`  ✘ ${name}${detail?`\n     ${detail}`:''}\n`);
+}
+
+const files=Array.isArray(pkg.files)?pkg.files:[];
+check('files 里有 bin/',files.includes('bin/'),JSON.stringify(files));
+check('files 里有 src/',files.includes('src/'),JSON.stringify(files));
+check('files 里有 plugins/（内置插件）',files.includes('plugins/'),JSON.stringify(files));
+check('files 里有 a2p2a.cmd（Windows 启动器）',files.includes('a2p2a.cmd'),JSON.stringify(files));
+check('bin 字段指向 bin/shen.mjs',pkg.bin?.a2p2a==='./bin/shen.mjs',JSON.stringify(pkg.bin));
+check('Windows 启动器真的存在',existsSync(join(root,'a2p2a.cmd')));
+check('旧入口不再发布',!pkg.bin?.shen&&!pkg.bin?.shen2&&!files.includes('shen2.cmd'));
+check('入口文件真的存在',existsSync(join(root,'bin','shen.mjs')));
+
+check('打包脚本会把 plugins 拷进 dist',/copyDir\(join\(root,'plugins'\)/.test(bundle),
+ 'bundle.mjs 里没有 copyDir(root/plugins)');
+
+const pluginDirs=readdirSync(join(root,'plugins'),{withFileTypes:true})
+ .filter(entry=>entry.isDirectory())
+ .map(entry=>entry.name);
+check(`产品里至少有 5 个插件（实测 ${pluginDirs.length}）`,pluginDirs.length>=5,pluginDirs.join(','));
+for(const id of ['ui-web','connector-wechat','mcp-desktop','mcp-servers']){
+ check(`关键插件 ${id} 存在`,pluginDirs.includes(id),pluginDirs.join(','));
+}
+for(const id of pluginDirs){
+ check(`插件 ${id} 有清单 shen-plugin.json`,existsSync(join(root,'plugins',id,'shen-plugin.json')));
+}
+
+if(fail.length){
+ process.stdout.write(`\na2p2a release manifest tests: FAILED（${fail.length}）\n`);
+ for(const row of fail)process.stdout.write(`  · ${row}\n`);
+ process.exit(1);
+}
+process.stdout.write('\na2p2a release manifest tests: OK（files 与 bundle 都带内置插件和 Windows 启动器）\n');
